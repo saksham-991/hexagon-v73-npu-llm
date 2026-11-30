@@ -19,7 +19,7 @@ git clone https://github.com/saksham-991/xiaomi-pad7-npu-llm
 cd xiaomi-pad7-npu-llm
 ```
 
-### 2. Put your Q4_0 model in the models folder
+### 2. Put your Q4_0 model in the models folder (with sudo su)
 ```bash
 mkdir -p /data/local/tmp/qwen-npu/models
 # Example: download Qwen3-1.7B Q4_0 (1.1 GB)
@@ -34,7 +34,7 @@ echo "model_Q4.gguf" > /data/local/tmp/qwen-npu/models/selected
 ### 3. Install (downloads pre-built NPU runtime from GitHub releases)
 ```bash
 # Run as root — installs runtime + app files to /data/local/tmp/qwen-npu/
-su -c 'bash scripts/install.sh'
+sudo bash scripts/install.sh
 ```
 
 ### 4. Start NPU server (root, runs on :8090)
