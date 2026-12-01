@@ -21,13 +21,13 @@ cd xiaomi-pad7-npu-llm
 
 ### 2. Put your Q4_0 model in the models folder (with sudo su)
 ```bash
-mkdir -p /data/local/tmp/qwen-npu/models
-# Example: download Qwen3-1.7B Q4_0 (1.1 GB)
-cd /data/local/tmp/qwen-npu/models
-curl -L -o model_Q4.gguf \
-  https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf
-# Tell the launcher which model to use
-echo "model_Q4.gguf" > /data/local/tmp/qwen-npu/models/selected
+     mkdir -p /data/local/tmp/qwen-npu/models
+     cd /data/local/tmp/qwen-npu/models
+     rm -f model_Q4.gguf
+     curl -L -f -o model_Q4.gguf \
+       https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-
+     Q4_0.gguf
+     echo "model_Q4.gguf" > /data/local/tmp/qwen-npu/models/selected
 ```
 > **Must be Q4_0 quantization.** Q4_K / Q5_K / etc. fall back to CPU.
 
