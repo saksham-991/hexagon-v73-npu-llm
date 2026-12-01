@@ -249,6 +249,7 @@ function renderMessage(role, content, reasoning, ts, anim = true) {
   if (reasoning) {
     const r = el.querySelector(".reasoning");
     r.classList.remove("hidden");
+    r.classList.add("open");
     r.querySelector(".reasoning-body").textContent = reasoning;
   }
   el.querySelector(".copy-btn").onclick = () => {
@@ -357,7 +358,7 @@ async function send() {
     contentEl = assistantEl.querySelector(".content");
     reasoningEl = assistantEl.querySelector(".reasoning");
     reasoningBody = reasoningEl.querySelector(".reasoning-body");
-    if (reasoningBuf) reasoningEl.classList.remove("hidden");
+    if (reasoningBuf) { reasoningEl.classList.remove("hidden"); reasoningEl.classList.add("open"); }
   };
 
   const finish = () => {
@@ -374,6 +375,7 @@ async function send() {
       reasoningBuf += ev.text;
       ensureAssistant();
       reasoningEl.classList.remove("hidden");
+      reasoningEl.classList.add("open");
       reasoningBody.textContent = reasoningBuf;
       reasoningBody.scrollTop = reasoningBody.scrollHeight;
     } else if (ev.type === "content") {
