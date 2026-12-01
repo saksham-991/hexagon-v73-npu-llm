@@ -456,6 +456,8 @@ class Handler(BaseHTTPRequestHandler):
         use_search = bool(body.get("search", False))
 
         LAST_ACTIVITY[0] = time.time()
+        self._think_buf = ""
+        self._think_state = "content"
         self._headers_sse()
 
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
@@ -507,6 +509,30 @@ class Handler(BaseHTTPRequestHandler):
             "repeat_penalty": 1.12,
             "chat_template_kwargs": {"enable_thinking": think},
         }
+        # When thinking is enabled, use a non-streaming call so reasoning is
+        # reliably returned (streaming drops it on this build).
+        if think:
+            payload["stream"] = False
+            try:
+                r = llama_json("/v1/chat/completions", payload)
+            except Exception as e:
+                self._sse({"type": "error", "error": str(e)})
+                self._sse({"type": "done"})
+                return
+            m = (r.get("choices") or [{}])[0].get("message") or {}
+            rc = m.get("reasoning_content")
+            if rc:
+                self._sse({"type": "reasoning", "text": rc})
+            c = m.get("content")
+            if c:
+                # strip any inline <think> tags just in case
+                import re as _re
+                c = _re.sub(r"<think>.*?</think>", "", c, flags=_re.S).strip()
+                if c:
+                    self._sse({"type": "content", "text": c})
+            self._sse({"type": "done"})
+            return
+
         req = urllib.request.Request(
             LLAMA + "/v1/chat/completions",
             data=json.dumps(payload).encode(),
