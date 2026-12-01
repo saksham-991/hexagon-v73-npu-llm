@@ -149,7 +149,7 @@ class NpuTui(App):
     .user { color: #9cdcfe; margin: 1 0; }
     .assistant { color: #d4d4d4; margin: 1 0; }
     .tool { color: #ce9178; margin: 0 0 1 2; }
-    .sys { color: #6a9955; margin: 1 0; font-style: italic; }
+    .sys { color: #6a9955; margin: 1 0; text-style: italic; }
     Collapsible { margin: 0 0 1 0; }
     """
     BINDINGS = [
