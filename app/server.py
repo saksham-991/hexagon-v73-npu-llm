@@ -28,7 +28,7 @@ MODELS_DIR = os.environ.get("MODELS_DIR", "/data/local/tmp/qwen-npu/models")
 LLAMA = os.environ.get("LLAMA_BASE", "http://127.0.0.1:8090")
 APP_PORT = int(os.environ.get("APP_PORT", "8088"))
 CTX = int(os.environ.get("CTX_SIZE", "8192"))
-SUMMARY_RATIO = float(os.environ.get("SUMMARY_RATIO", "0.85"))
+SUMMARY_RATIO = float(os.environ.get("SUMMARY_RATIO", "0.65"))
 SUMMARY_MAX_TOKENS = int(os.environ.get("SUMMARY_MAX_TOKENS", "700"))
 UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
 
@@ -347,7 +347,7 @@ def summarize(messages):
     payload = {
         "messages": [
             {"role": "system", "content": SUMMARY_PROMPT},
-            {"role": "user", "content": transcript[:24000]},
+            {"role": "user", "content": transcript[:16000]},
         ],
         "max_tokens": SUMMARY_MAX_TOKENS,
         "temperature": 0.2,
@@ -479,11 +479,11 @@ class Handler(BaseHTTPRequestHandler):
                 messages.insert(0, {"role": "system", "content": block})
                 messages.insert(1, {"role": "system", "content": "Use the search results above when relevant. Cite sources as [n]."})
 
-        # context accounting at 85%
+        # context accounting: compact early with a safety margin for template overhead
         total_text = "\n".join(m["content"] for m in messages)
         used = count_tokens(total_text)
         self._sse({"type": "usage", "tokens": used, "ctx": CTX})
-        if used > int(CTX * SUMMARY_RATIO) and len(messages) > 2:
+        if (used * 1.15) > int(CTX * SUMMARY_RATIO) and len(messages) > 2:
             try:
                 summary = summarize(messages[:-1])
                 self._sse({"type": "summary", "text": summary})
@@ -491,13 +491,17 @@ class Handler(BaseHTTPRequestHandler):
                     {"role": "system", "content": "Lossless summary of the earlier conversation (all technical details preserved):\n\n" + summary},
                     messages[-1],
                 ]
+                total_text = "\n".join(m["content"] for m in messages)
+                used = count_tokens(total_text)
             except Exception as e:
                 self._sse({"type": "summary_error", "error": str(e)})
 
+        _req_max = int(body.get("max_tokens", 2048))
+        _req_max = min(_req_max, max(64, CTX - used - 64))
         payload = {
             "messages": messages,
             "stream": True,
-            "max_tokens": int(body.get("max_tokens", 2048)),
+            "max_tokens": _req_max,
             "temperature": float(body.get("temperature", 0.4)),
             "top_p": 0.9,
             "repeat_penalty": 1.12,
