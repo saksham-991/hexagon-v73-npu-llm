@@ -450,9 +450,10 @@ class Handler(BaseHTTPRequestHandler):
         messages = [{"role": m["role"], "content": m["content"]} for m in body.get("messages", [])]
         if not messages:
             return self._send(400, json.dumps({"error": "no messages"}))
-        if not messages or messages[0].get("role") != "system":
-            messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT})
         think = bool(body.get("think", False))
+        if not messages or messages[0].get("role") != "system":
+            if not think:
+                messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT})
         use_search = bool(body.get("search", False))
 
         LAST_ACTIVITY[0] = time.time()
@@ -510,9 +511,13 @@ class Handler(BaseHTTPRequestHandler):
             "chat_template_kwargs": {"enable_thinking": think},
         }
         # When thinking is enabled, use a non-streaming call so reasoning is
-        # reliably returned (streaming drops it on this build).
+        # reliably returned (streaming drops it on this build). Use greedy
+        # decoding (temp 0) so the model deterministically emits <think>.
         if think:
             payload["stream"] = False
+            payload["temperature"] = 0
+            payload["top_p"] = 1.0
+            payload.pop("repeat_penalty", None)
             try:
                 r = llama_json("/v1/chat/completions", payload)
             except Exception as e:
