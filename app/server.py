@@ -37,6 +37,13 @@ SYSTEM_PROMPT = (
     "accurately. For technical questions give exact commands and numbers. Never invent commands."
 )
 
+SUMMARY_PROMPT = (
+    "You are a lossless conversation summarizer. Given a transcript of a chat, "
+    "produce a concise bullet summary that preserves ALL technical details: exact "
+    "commands, file paths, numbers, error messages, decisions, and open questions. "
+    "Do not invent or omit facts. Output only the bullet summary, no preamble."
+)
+
 
 def jreq(url, payload=None, headers=None, timeout=600):
     data = None
