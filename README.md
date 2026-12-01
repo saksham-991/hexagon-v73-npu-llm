@@ -3,8 +3,9 @@
 Local chat stack for the **Xiaomi Pad 7** (Snapdragon 7+ Gen 3 / SM7675, Hexagon v73).
 Inference runs **on the NPU only** (`--device HTP0 -ngl 99`) — no GPU or CPU layer offload.
 
-Default model: **Qwen3-1.7B Q4_0** (1.05 GB), 8192 context, real thinking toggle.
-Other `Q4_0` GGUFs in the models folder are selectable at runtime.
+Default model: **Qwen3-1.7B-Q4_0** (1.05 GB), 8192 context, real thinking toggle.
+Other `Q4_0` GGUFs in the models folder are selectable at runtime (e.g. the
+bundled LFM2-1.2B-Q4_0). Only Q4_0 / Q8_0 / MXFP4 / FP32 offload to HTP0.
 
 ---
 
@@ -62,8 +63,16 @@ http://127.0.0.1:8088
 That's it. To get the same setup again after a reboot, nothing is needed — the
 boot hook starts the UI listener automatically; the model load is on demand.
 
-> **Must be Q4_0 quantization.** Q4_K / Q5_K / etc. fall back to CPU on the NPU.
 > The installer writes `models/selected` for you, so no manual config is required.
+> Files are named after the actual model (e.g. `Qwen3-1.7B-Q4_0.gguf`), not vague
+> names like `model_Q4.gguf`.
+
+### Note on Q6_K / higher quants
+
+Q6_K (and Q4_K / Q5_K) are **not supported on this NPU build** — they fall back
+to CPU and run at ~0.5 t/s. Only **Q4_0** (and Q8_0 / MXFP4 / FP32) offload to
+HTP0 at ~20 t/s. The installer therefore ships Q4_0 by default; do not drop
+Q6_K/Q4_K files in expecting NPU speed.
 
 ---
 
@@ -113,9 +122,11 @@ su -c '/data/local/tmp/qwen-npu/scripts/ask.sh "What is 2+2?" 256'
 
 Drop any compatible GGUF into `/data/local/tmp/qwen-npu/models/` and pick it in the header.
 
-- Quantization: **Q4_0** (also Q8_0 / MXFP4 / FP32). Q4_K/Q5_K fall back to CPU — not supported.
+- Quantization: **Q4_0** (also Q8_0 / MXFP4 / FP32 when supported by the HTP build).
+  Q4_K / Q5_K / Q6_K fall back to CPU — avoid those.
 - Architecture must be supported by the pinned llama.cpp build and include a chat template.
 - RAM: weights + KV must stay within ~2 GB pinned. At 8K context Qwen3-1.7B uses ~1.5–1.8 GB.
+  Q6_K is larger (~1.35 GB weights) — use it only if you have free RAM.
 - The active model is remembered in `models/selected` (the installer sets it on first run).
 - Override the download with `MODEL_URL` / `MODEL_NAME` env vars before running `install.sh`,
   e.g. `MODEL_URL=... MODEL_NAME=LFM2-1.2B-Q4_0.gguf bash scripts/install.sh`.
