@@ -8,7 +8,7 @@ set -eu
 REPO="saksham-991/xiaomi-pad7-npu-llm"
 DIR=/data/local/tmp/qwen-npu
 MODEL_URL="${MODEL_URL:-https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf}"
-MODEL_NAME="${MODEL_NAME:-model_Q4.gguf}"
+MODEL_NAME="${MODEL_NAME:-Qwen3-1.7B-Q4_0.gguf}"
 MIN_MODEL_BYTES=900000000
 
 log() { echo "[install] $*"; }
