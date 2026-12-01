@@ -11,6 +11,7 @@ import base64
 import json
 import subprocess
 import threading
+import signal
 import os
 import re
 import sys
@@ -50,12 +51,27 @@ def jreq(url, payload=None, headers=None, timeout=600):
 
 
 LAST_ACTIVITY = [time.time()]
+IDLE_TIMEOUT = int(os.environ.get("IDLE_TIMEOUT", "90"))
+_SWITCHING = [False]
 ENGINE_DIR = os.path.dirname(MODELS_DIR)
 
+
+def _kill_all_llama(sig=signal.SIGTERM):
+    try:
+        out = subprocess.check_output(["pgrep", "-x", "llama-server"], text=True, stderr=subprocess.DEVNULL)
+        for pid in out.split():
+            try:
+                os.kill(int(pid), sig)
+            except Exception:
+                pass
+    except Exception:
+        subprocess.run(["pkill", "-x", "llama-server"], check=False)
 
 def engine_start(wait=True):
     if llama_health():
         return {"ok": True, "model": (next((m["name"] for m in _models() if m["active"]), ""))}
+    _kill_all_llama(signal.SIGKILL)
+    time.sleep(0.5)
     script = os.path.join(ENGINE_DIR, "scripts", "start-npu.sh")
     try:
         log = open(os.path.join(ENGINE_DIR, "server.log"), "ab")
@@ -66,21 +82,43 @@ def engine_start(wait=True):
         return {"ok": True, "starting": True}
     deadline = time.time() + 120
     while time.time() < deadline:
-        time.sleep(0.3)
+        time.sleep(0.5)
         if llama_health():
             LAST_ACTIVITY[0] = time.time()
             return {"ok": True, "model": (next((m["name"] for m in _models() if m["active"]), ""))}
     return {"ok": False, "error": "engine did not start"}
 
-
 def engine_stop():
-    subprocess.run(["pkill", "-x", "llama-server"], check=False)
+    _SWITCHING[0] = True
+    try:
+        _kill_all_llama(signal.SIGTERM)
+        deadline = time.time() + 10
+        while time.time() < deadline and llama_health():
+            time.sleep(0.3)
+        _kill_all_llama(signal.SIGKILL)
+        time.sleep(0.3)
+    except Exception:
+        pass
+    finally:
+        _SWITCHING[0] = False
     try:
         os.waitpid(-1, os.WNOHANG)
     except Exception:
         pass
     return {"ok": True}
 
+def _idle_watchdog():
+    while True:
+        time.sleep(10)
+        try:
+            if _SWITCHING[0]:
+                continue
+            if not llama_health():
+                continue
+            if time.time() - LAST_ACTIVITY[0] > IDLE_TIMEOUT:
+                engine_stop()
+        except Exception:
+            pass
 
 def _models():
     out = []
@@ -116,21 +154,26 @@ def _select_model(name):
         return {"ok": False, "error": "model not found"}
     with open(os.path.join(MODELS_DIR, "selected"), "w") as f:
         f.write(name)
-    subprocess.run(["pkill", "-x", "llama-server"], check=False)
-    script = os.path.join(os.path.dirname(MODELS_DIR), "scripts", "start-npu.sh")
-    log = open(os.path.join(os.path.dirname(MODELS_DIR), "server.log"), "ab")
+    _SWITCHING[0] = True
     try:
-        subprocess.Popen([script], cwd=os.path.dirname(MODELS_DIR),
-                         stdout=log, stderr=log, start_new_session=True)
-    except Exception:
-        pass
-    deadline = time.time() + 120
-    while time.time() < deadline:
-        time.sleep(0.3)
-        if llama_health():
-            return {"ok": True, "model": name[:-5]}
-    return {"ok": False, "error": "engine did not restart"}
-
+        engine_stop()
+        time.sleep(0.5)
+        script = os.path.join(os.path.dirname(MODELS_DIR), "scripts", "start-npu.sh")
+        log = open(os.path.join(os.path.dirname(MODELS_DIR), "server.log"), "ab")
+        try:
+            subprocess.Popen([script], cwd=os.path.dirname(MODELS_DIR),
+                             stdout=log, stderr=log, start_new_session=True)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            time.sleep(0.5)
+            if llama_health():
+                LAST_ACTIVITY[0] = time.time()
+                return {"ok": True, "model": name[:-5]}
+        return {"ok": False, "error": "engine did not restart"}
+    finally:
+        _SWITCHING[0] = False
 
 def llama_json(path, payload=None, timeout=600):
     return json.loads(jreq(LLAMA + path, payload, timeout=timeout))
@@ -324,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
+        LAST_ACTIVITY[0] = time.time()
         if self.path == "/api/health":
             models = _models()
             active = next((m["name"] for m in models if m["active"]), "")
@@ -351,6 +395,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(ln) or b"{}")
         except Exception:
             return self._send(400, json.dumps({"error": "bad json"}))
+        if self.path != "/api/engine/stop":
+            LAST_ACTIVITY[0] = time.time()
         if self.path == "/api/engine/start":
             LAST_ACTIVITY[0] = time.time()
             return self._send(200, json.dumps(engine_start()))
@@ -458,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         with urllib.request.urlopen(req, timeout=900) as r:
             for raw in r:
+                LAST_ACTIVITY[0] = time.time()
                 line = raw.decode("utf-8", "ignore").strip()
                 if not line.startswith("data:"):
                     continue
@@ -482,6 +529,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if not llama_health():
         print(f"[warn] llama-server not reachable at {LLAMA} (start it first)", file=sys.stderr)
+    threading.Thread(target=_idle_watchdog, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", APP_PORT), Handler)
     print(f"UI on http://127.0.0.1:{APP_PORT}  (llama-server {LLAMA}, ctx {CTX})")
     srv.serve_forever()
