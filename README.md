@@ -57,9 +57,17 @@ echo "Open http://127.0.0.1:8088 in Chrome"
 
 ### 5. Open the chat
 
+Web UI:
 ```
 http://127.0.0.1:8088
 ```
+
+Or the **terminal UI** (Claude-Code-style, mouse + scroll, tool calling):
+```bash
+pip install textual rich
+bash scripts/start-tui.sh
+```
+Keys: Enter send, Ctrl+T toggle think, Ctrl+L clear, Ctrl+M cycle model, Ctrl+C quit.
 
 That's it. To get the same setup again after a reboot, nothing is needed — the
 boot hook starts the UI listener automatically; the model load is on demand.
