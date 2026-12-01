@@ -5,7 +5,8 @@ Inference runs **on the NPU only** (`--device HTP0 -ngl 99`) — no GPU or CPU l
 
 Default model: **Qwen3-1.7B-Q4_0** (1.05 GB), 8192 context, real thinking toggle.
 Other `Q4_0` GGUFs in the models folder are selectable at runtime (e.g. the
-bundled LFM2-1.2B-Q4_0). Only Q4_0 / Q8_0 / MXFP4 / FP32 offload to HTP0.
+bundled LFM2-1.2B-Q4_0, or LFM3-1.7B via `scripts/add-lfm3.sh`). Only
+Q4_0 / Q8_0 / MXFP4 / FP32 offload to HTP0.
 
 ---
 
@@ -66,6 +67,17 @@ boot hook starts the UI listener automatically; the model load is on demand.
 > The installer writes `models/selected` for you, so no manual config is required.
 > Files are named after the actual model (e.g. `Qwen3-1.7B-Q4_0.gguf`), not vague
 > names like `model_Q4.gguf`.
+
+### Optional: add LFM3-1.7B (NPU-compatible QAD-Q4_0)
+
+Still as root:
+
+```bash
+cd /data/local/tmp/qwen-npu-llm && bash scripts/add-lfm3.sh
+```
+
+This downloads `LFM3-1.7B-Q4_0.gguf` (~1.0 GB, QAD-Q4_0 quant, HTP0-compatible).
+Reload the page and pick it in the header dropdown.
 
 ### Note on Q6_K / higher quants
 
