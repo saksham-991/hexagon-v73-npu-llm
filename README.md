@@ -126,7 +126,6 @@ Drop any compatible GGUF into `/data/local/tmp/qwen-npu/models/` and pick it in 
   Q4_K / Q5_K / Q6_K fall back to CPU — avoid those.
 - Architecture must be supported by the pinned llama.cpp build and include a chat template.
 - RAM: weights + KV must stay within ~2 GB pinned. At 8K context Qwen3-1.7B uses ~1.5–1.8 GB.
-  Q6_K is larger (~1.35 GB weights) — use it only if you have free RAM.
 - The active model is remembered in `models/selected` (the installer sets it on first run).
 - Override the download with `MODEL_URL` / `MODEL_NAME` env vars before running `install.sh`,
   e.g. `MODEL_URL=... MODEL_NAME=LFM2-1.2B-Q4_0.gguf bash scripts/install.sh`.
