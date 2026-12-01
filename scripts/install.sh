@@ -1,49 +1,82 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Installer: NPU runtime + model + web UI for Xiaomi Pad 7 (SM7675 / Hexagon v73).
-# Usage (from Termux):  su -c 'bash scripts/install.sh'
-set -e
+# One-shot installer: NPU runtime + default Q4_0 model + web UI.
+# Run as root from the repo root, e.g. after `sudo su`:
+#   bash scripts/install.sh
+# Verified on Xiaomi Pad 7 (SM7675 / Hexagon v73).
+set -eu
 
 REPO="saksham-991/xiaomi-pad7-npu-llm"
 DIR=/data/local/tmp/qwen-npu
-MODEL_URL="https://huggingface.co/LiquidAI/LFM2-1.2B-GGUF/resolve/main/LFM2-1.2B-Q4_0.gguf"
-MODEL_NAME="LFM2-1.2B-Q4_0.gguf"
+MODEL_URL="${MODEL_URL:-https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf}"
+MODEL_NAME="${MODEL_NAME:-model_Q4.gguf}"
+MIN_MODEL_BYTES=900000000
 
-echo "[1/4] fetching latest NPU runtime release"
+log() { echo "[install] $*"; }
+
+log "1/5 fetching pre-built NPU runtime (llama.cpp + ggml-hexagon v73)"
 mkdir -p "$DIR"
 TMP=$(mktemp -d)
 API="https://api.github.com/repos/$REPO/releases"
-URL=$(curl -sL "$API" | grep -o '"browser_download_url": *"[^"]*llama-cpp-hexagon-v73-android.tar.gz"' | head -1 | sed 's/.*"browser_download_url": *"//; s/"$//')
-if [ -z "$URL" ]; then
-  echo "no release asset found; build first: gh workflow run build-hexagon.yml" >&2
-  exit 1
-fi
-curl -L "$URL" -o "$TMP/runtime.tar.gz"
+URL=$(curl -fsSL "$API" | grep -o '"browser_download_url": *"[^"]*llama-cpp-hexagon-v73-android.tar.gz"' | head -1 | sed 's/.*"browser_download_url": *"//; s/"$//')
+[ -n "$URL" ] || { echo "[install] ERROR: no NPU runtime release asset found" >&2; exit 1; }
+curl -fL --retry 3 "$URL" -o "$TMP/runtime.tar.gz"
 tar -xzf "$TMP/runtime.tar.gz" -C "$DIR"
 chmod 755 "$DIR/bin"/* 2>/dev/null || true
 chmod 755 "$DIR/lib"/*.so 2>/dev/null || true
 rm -rf "$TMP"
+[ -x "$DIR/bin/llama-server" ] || { echo "[install] ERROR: llama-server missing" >&2; exit 1; }
 
-echo "[2/4] model: $MODEL_NAME (0.66 GB, Q4_0)"
+log "2/5 model: $MODEL_NAME (Qwen3-1.7B Q4_0, ~1.05 GB)"
 mkdir -p "$DIR/models"
+if [ -f "$DIR/models/$MODEL_NAME" ]; then
+  size=$(stat -c %s "$DIR/models/$MODEL_NAME" 2>/dev/null || echo 0)
+  if [ "$size" -lt "$MIN_MODEL_BYTES" ]; then
+    log "existing model is too small ($size bytes), re-downloading"
+    rm -f "$DIR/models/$MODEL_NAME"
+  else
+    log "already present ($size bytes), skipping download"
+  fi
+fi
 if [ ! -f "$DIR/models/$MODEL_NAME" ]; then
-  curl -L "$MODEL_URL" -o "$DIR/models/$MODEL_NAME"
+  curl -fL --retry 3 -o "$DIR/models/$MODEL_NAME.tmp" "$MODEL_URL"
+  mv "$DIR/models/$MODEL_NAME.tmp" "$DIR/models/$MODEL_NAME"
+fi
+printf '%s\n' "$MODEL_NAME" > "$DIR/models/selected"
+log "selected model: $(cat "$DIR/models/selected")"
+
+log "3/5 installing app + launcher scripts"
+ROOT_SRC="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$DIR/app/static" "$DIR/scripts"
+cp -f "$ROOT_SRC/app/server.py" "$DIR/app/server.py"
+cp -f "$ROOT_SRC/app/static/"* "$DIR/app/static/"
+cp -f "$ROOT_SRC/scripts/"*.sh "$DIR/scripts/"
+chmod 755 "$DIR/scripts"/*.sh
+chmod 644 "$DIR/app/server.py" "$DIR/app/static/"*
+
+log "4/5 installing boot listener (starts UI on :8088 at boot, model stays unloaded)"
+if [ -d /data/adb/service.d ]; then
+  cp -f "$ROOT_SRC/scripts/99-npu-ui.sh" /data/adb/service.d/99-npu-ui.sh
+  chmod 755 /data/adb/service.d/99-npu-ui.sh
+  log "boot hook installed"
+else
+  log "no /data/adb/service.d (KernelSU/Magisk) — skipped; start UI manually"
 fi
 
-echo "[3/4] installing app files"
-ROOT_SRC="$(cd "$(dirname "$0")/.." && pwd)"
-mkdir -p "$DIR/app" "$DIR/scripts"
-cp -r "$ROOT_SRC/app"/* "$DIR/app/"
-cp -r "$ROOT_SRC/scripts"/* "$DIR/scripts/"
-chmod 755 "$DIR/scripts"/*.sh
-
-echo "[done]"
+log "5/5 verification"
+/data/data/com.termux/files/usr/bin/python3 -c "import ast; ast.parse(open('$DIR/app/server.py').read())"
+sh -n "$DIR/scripts/start-npu.sh"
+sh -n "$DIR/scripts/start-ui.sh"
+[ -s "$DIR/models/selected" ] && [ -f "$DIR/models/$(cat "$DIR/models/selected")" ] || { echo "[install] ERROR: model selection invalid" >&2; exit 1; }
+log "OK"
 
 cat <<'EOF'
 
-Run:
-  su -c '/data/local/tmp/qwen-npu/scripts/start-npu.sh'      # llama-server on NPU (8090)
-  bash /data/local/tmp/qwen-npu/scripts/start-ui.sh          # web UI (8088)
+Done. Now start the UI (it auto-loads the model when a page connects):
 
-Open http://127.0.0.1:8088 in Chrome.
-One-shot: su -c '/data/local/tmp/qwen-npu/scripts/ask.sh "question" 256'
+  setsid /data/local/tmp/qwen-npu/scripts/start-ui.sh \
+    >/data/local/tmp/qwen-npu/ui.log 2>&1 </dev/null &
+
+Then open http://127.0.0.1:8088 in Chrome.
+
+One-shot question: su -c '/data/local/tmp/qwen-npu/scripts/ask.sh "question" 256'
 EOF
