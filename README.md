@@ -71,6 +71,9 @@ curl http://127.0.0.1:8080/api/health
 echo "Open http://127.0.0.1:8080 in Chrome"
 ```
 
+Both start scripts are **idempotent**: if a listener is already running they
+print "already running" and exit 0, so pasting this block twice is harmless.
+
 ### 4. Open the chat
 
 ```

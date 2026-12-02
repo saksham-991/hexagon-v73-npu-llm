@@ -8,4 +8,13 @@ export LLAMA_BASE="${LLAMA_BASE:-http://127.0.0.1:8090}"
 export APP_PORT="${APP_PORT:-8080}"
 export CTX_SIZE="${CTX_SIZE:-8192}"
 export IDLE_TIMEOUT="${IDLE_TIMEOUT:-90}"
+
+# Idempotent: safe to paste the README start block twice (e.g. after a reboot
+# when a listener from the previous session is still alive).
+if command -v curl >/dev/null 2>&1 && \
+   curl -fsS -m 2 "http://127.0.0.1:${APP_PORT}/api/health" >/dev/null 2>&1; then
+  echo "UI already running on http://127.0.0.1:${APP_PORT} — nothing to do"
+  exit 0
+fi
+
 exec /data/data/com.termux/files/usr/bin/python3 "$DIR/app/server.py"
