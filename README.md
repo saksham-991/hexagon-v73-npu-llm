@@ -215,6 +215,21 @@ Drop any compatible GGUF into `$HOME/npu-runtime/models/` (no-root) or
 - Override the download with `MODEL_URL` / `MODEL_NAME` env vars before
   `install.sh`.
 
+**Fast mode:** `Qwen3-0.6B-Q4_0.gguf` (~365 MB) measured **78–81 t/s decode**
+and 280–450 t/s prefill on HTP0 here — roughly 2× the 1.7B model — with
+~1.9 GB MemAvailable instead of ~1.2 GB. Add it with:
+
+```bash
+curl -fL -o "$HOME/npu-runtime/models/Qwen3-0.6B-Q4_0.gguf" \
+  https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_0.gguf
+curl -s -X POST http://127.0.0.1:8080/api/models/select \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Qwen3-0.6B-Q4_0.gguf"}'
+```
+
+Keep the 1.7B GGUF in the same folder and select it in the header whenever
+you need stronger reasoning — switching is instant from the dropdown.
+
 ### Drop-in models from shared storage (`/sdcard/npu-models/`)
 
 Both installers create a public model folder. Copy **any HTP-supported GGUF**
