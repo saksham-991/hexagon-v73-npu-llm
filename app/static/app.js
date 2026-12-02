@@ -473,6 +473,7 @@ async function send() {
       reasoningEl.classList.add("open");
       reasoningBody.textContent = reasoningBuf;
       reasoningBody.scrollTop = reasoningBody.scrollHeight;
+      scrollBottom();
     } else if (ev.type === "content") {
       contentBuf += ev.text;
       ensureAssistant();
