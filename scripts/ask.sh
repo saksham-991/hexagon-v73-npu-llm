@@ -7,8 +7,24 @@ export ADSP_LIBRARY_PATH="$DIR/lib"
 # HMX is enabled by leaving GGML_HEXAGON_MM_SELECT unset (build b12905+).
 # FA_SELECT=1 + -fa on is the corrected, fast attention path on v73.
 export GGML_HEXAGON_FA_SELECT="${GGML_HEXAGON_FA_SELECT:-1}"
-export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-1}"
+# Busy-polling pegs one core (cpu7 / Cortex-X4 prime on 8-core Snapdragons).
+# Disabled by default; inference stays fully on HTP0 either way.
+export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-0}"
 export GGML_HEXAGON_OPQUEUE="${GGML_HEXAGON_OPQUEUE:-32}"
 export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
 MODEL="${MODEL:-$DIR/models/Qwen3-1.7B-Q4_0.gguf}"
-exec ./bin/llama-cli -m "$MODEL" --device HTP0 -ngl 99 -t 4 -fa on -c 4096 -st -p "$1" -n "${2:-256}"
+# Same affinity guard as start-npu.sh: exclude the highest-capacity core.
+NPU_CPU_MASK="${NPU_CPU_MASK:-}"
+if [ -z "$NPU_CPU_MASK" ]; then
+  best=-1; prime=""
+  for c in /sys/devices/system/cpu/cpu[0-9]*; do
+    cap=$(cat "$c/cpu_capacity" 2>/dev/null || echo 0); n=${c##*/cpu}
+    if [ "${cap:-0}" -gt "$best" ]; then best=${cap:-0}; prime=$n; fi
+  done
+  [ -n "$prime" ] && NPU_CPU_MASK="0-$((prime-1))"
+fi
+TASKSET=/data/data/com.termux/files/usr/bin/taskset
+[ -x "$TASKSET" ] || TASKSET=$(command -v taskset 2>/dev/null || true)
+RUNNER=""
+[ -n "$NPU_CPU_MASK" ] && [ -n "$TASKSET" ] && RUNNER="$TASKSET -c $NPU_CPU_MASK"
+exec $RUNNER ./bin/llama-cli -m "$MODEL" --device HTP0 -ngl 99 -t 4 -fa on -c 4096 -st -p "$1" -n "${2:-256}"

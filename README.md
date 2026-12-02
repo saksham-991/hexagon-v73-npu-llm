@@ -92,9 +92,12 @@ from F-Droid can automate it if you want.
 
 > Measured non-root on this device: **217–228 t/s prefill, 39–42 t/s decode**,
 > HTP0 only. CPU is ~10% of one core (control + tokenizer + FastRPC); tensor
-> math is entirely on the Hexagon NPU. With `GGML_HEXAGON_OPPOLL=1` (the
-> default) one extra core spins polling the DSP queue for ~3 t/s more decode —
-> set `GGML_HEXAGON_OPPOLL=0` if you prefer lower CPU.
+> math is entirely on the Hexagon NPU. `GGML_HEXAGON_OPPOLL` is **off by
+> default** here: with `=1` one core spins at 100% on the DSP queue for ~3 t/s
+> more decode, and the scheduler puts that spinner on cpu7 (the Cortex-X4
+> prime). `start-npu.sh` also pins every llama.cpp thread off the
+> highest-capacity core via `taskset` (override with `NPU_CPU_MASK`). Re-enable
+> polling with `GGML_HEXAGON_OPPOLL=1` only if you explicitly want those ~3 t/s.
 
 ---
 
@@ -174,7 +177,8 @@ Expected: `predicted_per_second` ≈ 39–42 (decode), `prompt_per_second` ≈ 2
 # GGML_HEXAGON_MM_SELECT must stay UNSET  -> HMX enabled
 GGML_HEXAGON_FA_SELECT=1    # corrected v73 attention path
 -fa on
-GGML_HEXAGON_OPPOLL=1       # non-blocking dspqueue reads
+GGML_HEXAGON_OPPOLL=0       # OFF: no 100% spinner on the X4 prime core
+NPU_CPU_MASK=0-6            # llama.cpp threads avoid cpu7 (auto-detected)
 GGML_HEXAGON_OPQUEUE=32
 GGML_HEXAGON_POWER_MODE=burst
 --device HTP0 -ngl 99
