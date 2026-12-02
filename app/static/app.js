@@ -350,11 +350,34 @@ async function send() {
     elapsedEl.textContent = ((Date.now() - started) / 1000).toFixed(1) + "s";
   }, 100);
 
+  let searchEl = null;
+  const ensureSearchEl = () => {
+    if (searchEl) return searchEl;
+    searchEl = document.createElement("div");
+    searchEl.className = "search-panel";
+    searchEl.innerHTML = '<div class="search-live"><span class="search-spin"></span>' +
+      '<span class="search-text">Preparing web search…</span></div>' +
+      '<div class="search-results hidden"></div>';
+    const bubble = thinkRow.querySelector(".bubble");
+    if (bubble) bubble.prepend(searchEl); else msgsEl.insertBefore(searchEl, thinkRow);
+    return searchEl;
+  };
+  const searchText = (t, done) => {
+    const el = ensureSearchEl();
+    el.querySelector(".search-text").textContent = t;
+    el.classList.toggle("done", !!done);
+    scrollBottom();
+  };
+
   let assistantEl = null, contentEl = null, reasoningEl = null, reasoningBody = null, contentBuf = "", reasoningBuf = "";
   const ensureAssistant = () => {
     if (assistantEl) return;
     thinkRow.remove();
     assistantEl = renderMessage("assistant", "", reasoningBuf, Date.now());
+    if (searchEl) {
+      const bubble = assistantEl.querySelector(".bubble");
+      if (bubble) bubble.prepend(searchEl);
+    }
     contentEl = assistantEl.querySelector(".content");
     reasoningEl = assistantEl.querySelector(".reasoning");
     reasoningBody = reasoningEl.querySelector(".reasoning-body");
@@ -385,7 +408,28 @@ async function send() {
       scrollBottom();
     } else if (ev.type === "usage") {
       setCtx(ev.tokens, ev.ctx);
+    } else if (ev.type === "search_status") {
+      if (ev.stage === "start") searchText(`Preparing web search for “${ev.query}”…`);
+      else if (ev.stage === "engine") searchText(`Searching ${ev.detail} for “${ev.query}”…`);
+      else if (ev.stage === "engine_done") searchText(`${ev.detail}: ${ev.count} results`);
+      else if (ev.stage === "reading") searchText(`Reading ${ev.detail}…`);
+      else if (ev.stage === "done") searchText(`Found ${ev.count} live web results`, true);
+      else if (ev.stage === "engine_error") searchText(`${ev.detail} — trying another engine…`);
     } else if (ev.type === "search") {
+      if (ev.error) {
+        searchText("Search failed: " + ev.error);
+        ensureSearchEl().classList.add("failed");
+      } else if (ev.count) {
+        searchText(`Found ${ev.count} live web results · ${ev.query}`, true);
+        const box = ensureSearchEl().querySelector(".search-results");
+        box.innerHTML = (ev.results || []).map((r, i) =>
+          `<div class="search-item"><span class="search-num">[${i + 1}]</span>` +
+          `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` +
+          `<span class="search-domain">${esc(r.domain)}</span></div>`).join("");
+        box.classList.remove("hidden");
+      } else {
+        searchText("No web results found");
+      }
       toast(ev.error ? "Search failed: " + ev.error : `Searched the web · ${ev.count} results`);
     } else if (ev.type === "summary") {
       const chip = document.createElement("div");

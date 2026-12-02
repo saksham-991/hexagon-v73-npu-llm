@@ -5,7 +5,10 @@
 # Verified on Xiaomi Pad 7 (SM7675 / Hexagon v73).
 set -eu
 
-REPO="saksham-991/xiaomi-pad7-npu-llm"
+REPO="saksham-991/hexagon-v73-npu-llm"
+# Upstream llama.cpp build with the v73 HMX accuracy fixes (b12905 or newer).
+# Do not swap this for the old npu-b1 asset: HMX returned inf there.
+LLAMA_BUILD="${LLAMA_BUILD:-b12905}"
 DIR=/data/local/tmp/qwen-npu
 MODEL_URL="${MODEL_URL:-https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf}"
 MODEL_NAME="${MODEL_NAME:-Qwen3-1.7B-Q4_0.gguf}"
@@ -13,18 +16,23 @@ MIN_MODEL_BYTES=900000000
 
 log() { echo "[install] $*"; }
 
-log "1/5 fetching pre-built NPU runtime (llama.cpp + ggml-hexagon v73)"
+log "1/5 fetching llama.cpp $LLAMA_BUILD Snapdragon runtime (HMX-capable, v73)"
 mkdir -p "$DIR"
 TMP=$(mktemp -d)
-API="https://api.github.com/repos/$REPO/releases"
-URL=$(curl -fsSL "$API" | grep -o '"browser_download_url": *"[^"]*llama-cpp-hexagon-v73-android.tar.gz"' | head -1 | sed 's/.*"browser_download_url": *"//; s/"$//')
-[ -n "$URL" ] || { echo "[install] ERROR: no NPU runtime release asset found" >&2; exit 1; }
+URL="https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-${LLAMA_BUILD}-bin-android-arm64-snapdragon.tar.gz"
 curl -fL --retry 3 "$URL" -o "$TMP/runtime.tar.gz"
-tar -xzf "$TMP/runtime.tar.gz" -C "$DIR"
+# Official archive has a single top-level directory (llama-bNNNNN/).
+tar -xzf "$TMP/runtime.tar.gz" -C "$DIR" --strip-components=1
 chmod 755 "$DIR/bin"/* 2>/dev/null || true
 chmod 755 "$DIR/lib"/*.so 2>/dev/null || true
 rm -rf "$TMP"
 [ -x "$DIR/bin/llama-server" ] || { echo "[install] ERROR: llama-server missing" >&2; exit 1; }
+[ -f "$DIR/lib/libggml-htp-v73.so" ] || { echo "[install] ERROR: v73 HTP kernel missing" >&2; exit 1; }
+VER=$(LD_LIBRARY_PATH="$DIR/lib:/vendor/lib64" "$DIR/bin/llama-server" --version 2>&1 || true)
+case "$VER" in
+  *"$LLAMA_BUILD"*) log "runtime: $VER" ;;
+  *) log "WARNING: unexpected runtime version: $VER" ;;
+esac
 
 log "2/5 model: $MODEL_NAME (Qwen3-1.7B Q4_0, ~1.05 GB)"
 mkdir -p "$DIR/models"
@@ -48,6 +56,7 @@ log "3/5 installing app + launcher scripts"
 ROOT_SRC="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$DIR/app/static" "$DIR/scripts"
 cp -f "$ROOT_SRC/app/server.py" "$DIR/app/server.py"
+cp -f "$ROOT_SRC/app/search.py" "$DIR/app/search.py"
 cp -f "$ROOT_SRC/app/static/"* "$DIR/app/static/"
 cp -f "$ROOT_SRC/scripts/"*.sh "$DIR/scripts/"
 chmod 755 "$DIR/scripts"/*.sh
@@ -63,7 +72,7 @@ else
 fi
 
 log "5/5 verification"
-/data/data/com.termux/files/usr/bin/python3 -c "import ast; ast.parse(open('$DIR/app/server.py').read())"
+/data/data/com.termux/files/usr/bin/python3 -c "import ast; ast.parse(open('$DIR/app/server.py').read()); ast.parse(open('$DIR/app/search.py').read())"
 sh -n "$DIR/scripts/start-npu.sh"
 sh -n "$DIR/scripts/start-ui.sh"
 [ -s "$DIR/models/selected" ] && [ -f "$DIR/models/$(cat "$DIR/models/selected")" ] || { echo "[install] ERROR: model selection invalid" >&2; exit 1; }

@@ -210,136 +210,7 @@ def _strip_md(s):
     return s.strip()
 
 
-def _jina(url, timeout=60):
-    req = urllib.request.Request(
-        "https://r.jina.ai/" + url,
-        headers={"User-Agent": "curl/8.23.0", "Accept": "text/plain"},
-    )
-    return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "ignore")
-
-
-def _real_url(bing_url):
-    m = re.search(r"[?&]u=a1([A-Za-z0-9_-]+)", bing_url)
-    if not m:
-        return bing_url
-    b = m.group(1)
-    b += "=" * (-len(b) % 4)
-    try:
-        return base64.urlsafe_b64decode(b).decode("utf-8", "ignore")
-    except Exception:
-        return bing_url
-
-
-def _bing_search(query, n):
-    txt = _jina("https://www.bing.com/search?q=" + urllib.parse.quote_plus(query), timeout=45)
-    lines = txt.splitlines()
-    out = []
-    for i, ln in enumerate(lines):
-        m = re.match(r"^\s*\d+\.\s+##\s+\[(.+?)\]\((https?://[^)]+)\)", ln)
-        if not m:
-            continue
-        title = _strip_md(m.group(1))
-        url = _real_url(m.group(2))
-        snippet = ""
-        for nxt in lines[i + 1:i + 4]:
-            t = _strip_md(nxt)
-            t = re.sub(r"^[A-Z][a-z]{2} \d{1,2}, \d{4}\s*·\s*", "", t)
-            if len(t) > 20:
-                snippet = t[:300]
-                break
-        out.append({"title": title, "url": url, "snippet": snippet})
-        if len(out) >= n:
-            break
-    return out
-
-
-def _fetch_page(url, max_chars=1800):
-    try:
-        txt = _jina(url, timeout=50)
-        body = txt.split("Markdown Content:", 1)[-1]
-        body = re.sub(r"\n{2,}", "\n", body)
-        return _strip_md(body)[:max_chars]
-    except Exception:
-        return ""
-
-
-def _jina_ddg(query, n):
-    txt = _jina("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query))
-    lines = txt.splitlines()
-    out, cur = [], None
-    for ln in lines:
-        m = re.match(r"^#{2,3}\s+\[(.+?)\]\((https?://[^)]+)\)", ln)
-        if m:
-            if cur and cur["snippet"]:
-                out.append(cur)
-            href = m.group(2)
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg")
-            cur = {"title": m.group(1).strip(), "url": urllib.parse.unquote(q[0]) if q else href, "snippet": ""}
-            if len(out) >= n:
-                break
-            continue
-        if cur is not None:
-            t = _strip_md(ln)
-            if t and not t.startswith("http") and len(t) > 24 and "DuckDuckGo" not in t:
-                cur["snippet"] = (cur["snippet"] + " " + t).strip()[:400]
-    if cur and cur["snippet"] and len(out) < n:
-        out.append(cur)
-    return out[:n]
-
-
-def _ddg_ia(query, n):
-    url = "https://api.duckduckgo.com/?q=" + urllib.parse.quote_plus(query) + "&format=json&no_html=1&skip_disambig=1"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    d = json.loads(urllib.request.urlopen(req, timeout=25).read())
-    out = []
-    if d.get("AbstractText"):
-        out.append({"title": d.get("Heading") or query, "url": d.get("AbstractURL", ""), "snippet": d["AbstractText"][:400]})
-    for t in d.get("RelatedTopics", []):
-        if len(out) >= n:
-            break
-        if isinstance(t, dict) and t.get("Text"):
-            out.append({"title": t["Text"].split(" - ")[0][:90], "url": t.get("FirstURL", ""), "snippet": t["Text"][:400]})
-    return out[:n]
-
-
-def _wikipedia(query, n):
-    url = ("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=%d&srsearch=" % n) + urllib.parse.quote_plus(query)
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    d = json.loads(urllib.request.urlopen(req, timeout=25).read())
-    out = []
-    for hit in d.get("query", {}).get("search", []):
-        out.append({
-            "title": hit.get("title", ""),
-            "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(hit.get("title", "").replace(" ", "_")),
-            "snippet": _strip_md(hit.get("snippet", ""))[:400],
-        })
-    return out[:n]
-
-
-def ddg_search(query, n=5):
-    results = []
-    for fn in (_bing_search, _jina_ddg, _ddg_ia, _wikipedia):
-        try:
-            results = fn(query, n)
-            if results:
-                break
-        except Exception:
-            continue
-    # dedupe by url
-    seen, uniq = set(), []
-    for r in results:
-        u = r.get("url", "")
-        if u and u not in seen:
-            seen.add(u); uniq.append(r)
-    results = uniq
-    # deep read top pages with one retry
-    for r in results[:2]:
-        r["content"] = _fetch_page(r["url"], 1600)
-        if not r["content"]:
-            time.sleep(1.5)
-            r["content"] = _fetch_page(r["url"], 1600)
-        time.sleep(0.8)
-    return results
+from search import ddg_search
 
 
 def summarize(messages):
@@ -464,23 +335,37 @@ class Handler(BaseHTTPRequestHandler):
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if use_search or re.match(r"(?i)^\s*search\b", last_user):
             q = re.sub(r"(?i)^\s*search[:\s]*", "", last_user).strip() or last_user
+            search_started = time.time()
+
+            def _sprogress(stage, detail, **extra):
+                self._sse({"type": "search_status", "stage": stage, "detail": detail,
+                           "query": q, "elapsed": round(time.time() - search_started, 2), **extra})
+
+            # search module emits its own "start" event with the query
             try:
-                results = ddg_search(q)
+                results = ddg_search(q, n=6, progress=_sprogress)
             except Exception as e:
                 results = []
-                self._sse({"type": "search", "count": 0, "error": str(e)})
+                self._sse({"type": "search", "count": 0, "query": q, "error": str(e)})
             if results:
-                self._sse({"type": "search", "count": len(results), "query": q})
+                self._sse({"type": "search", "count": len(results), "query": q,
+                           "results": [{"title": r.get("title", ""), "url": r.get("url", ""),
+                                        "domain": r.get("domain", ""), "snippet": r.get("snippet", "")}
+                                       for r in results]})
                 now = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
                 parts = []
                 for i, r in enumerate(results):
-                    p = f"[{i+1}] {r['title']}\n{r['url']}\n{r['snippet']}"
+                    p = f"[{i+1}] {r['title']}\n{r['url']}\nSource: {r.get('domain', '')}\n{r['snippet']}"
                     if r.get("content"):
                         p += "\nExcerpt: " + r["content"][:1500]
                     parts.append(p)
-                block = f"Web search results for '{q}' (retrieved {now}):\n\n" + "\n\n".join(parts)
+                block = (f"LIVE WEB SEARCH RESULTS for '{q}' (retrieved {now}). "
+                         "These are current pages fetched from the internet.\n\n" + "\n\n".join(parts))
                 messages.insert(0, {"role": "system", "content": block})
-                messages.insert(1, {"role": "system", "content": "Use the search results above when relevant. Cite sources as [n]."})
+                messages.insert(1, {"role": "system", "content": (
+                    "Use the search results above as your source for any current or factual claim. "
+                    "Cite sources as [n]. If the results do not contain the answer, say so. "
+                    "Never rely on memorised information for recent facts.")})
 
         # context accounting: compact early with a safety margin for template overhead
         total_text = "\n".join(m["content"] for m in messages)
