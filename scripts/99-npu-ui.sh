@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Boot: start ONLY the interrupt-driven UI listener on :8088 (no model, no polling).
+# Boot: start ONLY the interrupt-driven UI listener on :8080 (no model, no polling).
 sleep 20
 if pgrep -f "/data/local/tmp/qwen-npu/app/server.py" | grep -qv $$; then
   exit 0

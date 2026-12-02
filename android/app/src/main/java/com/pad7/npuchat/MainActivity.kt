@@ -91,11 +91,11 @@ class MainActivity : AppCompatActivity() {
             var ok = false
             for (i in 0 until 60) {
                 Thread.sleep(1000)
-                if (httpOk("http://127.0.0.1:8088/")) { ok = true; break }
+                if (httpOk("http://127.0.0.1:8080/")) { ok = true; break }
             }
             main.post {
                 if (ok) {
-                    web.loadUrl("http://127.0.0.1:8088/")
+                    web.loadUrl("http://127.0.0.1:8080/")
                 } else {
                     web.loadDataWithBaseURL(null, splash("Could not start backend.\nGrant root (KernelSU) and tap to retry."), "text/html", "utf-8", null)
                     web.setOnClickListener {

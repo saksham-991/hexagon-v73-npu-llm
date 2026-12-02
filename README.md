@@ -51,14 +51,14 @@ D="$HOME/npu-runtime"
 nohup "$D/scripts/start-ui.sh"   >"$D/ui.log"     2>&1 </dev/null &
 nohup "$D/scripts/start-npu.sh"  >"$D/server.log" 2>&1 </dev/null &
 sleep 2
-curl http://127.0.0.1:8088/api/health
-echo "Open http://127.0.0.1:8088 in Chrome"
+curl http://127.0.0.1:8080/api/health
+echo "Open http://127.0.0.1:8080 in Chrome"
 ```
 
 ### 4. Open the chat
 
 ```
-http://127.0.0.1:8088
+http://127.0.0.1:8080
 ```
 
 After a reboot, paste block 3 again (no-root has no boot hook). Termux:Boot
@@ -88,7 +88,7 @@ if ! pgrep -f "app/server.py" >/dev/null; then
   setsid /data/local/tmp/qwen-npu/scripts/start-ui.sh \
     >/data/local/tmp/qwen-npu/ui.log 2>&1 </dev/null &
 fi
-echo "Open http://127.0.0.1:8088 in Chrome"
+echo "Open http://127.0.0.1:8080 in Chrome"
 ```
 
 The root installer adds `/data/adb/service.d/99-npu-ui.sh`, so the UI listener
@@ -105,17 +105,17 @@ bash "$HOME/npu-runtime/scripts/add-lfm3.sh"
 
 Reload the page and select it in the header dropdown.
 
-### Optional: verify the speed yourself
+### Optional: verify the speed yourself (no root needed)
 
 ```bash
-su -c 'curl -s -m 120 http://127.0.0.1:8090/v1/chat/completions \
+curl -s -m 120 http://127.0.0.1:8090/v1/chat/completions \
  -H "Content-Type: application/json" \
- -d "{\"model\":\"lfm3\",\"messages\":[{\"role\":\"user\",\"content\":\"Implement a binary search tree in Python with insert, delete, and inorder traversal methods.\"}],\"max_tokens\":180,\"temperature\":0,\"stream\":false}" \
- | grep -o "\"predicted_per_second\":[0-9.]*,\"predicted_tokens\":[0-9]*"'
+ -d '{"model":"qwen3","messages":[{"role":"user","content":"Implement a binary search tree in Python with insert, delete, and inorder traversal methods."}],"max_tokens":180,"temperature":0,"stream":false}' \
+ | grep -o '"predicted_per_second":[0-9.]*\|"prompt_per_second":[0-9.]*'
 ```
 
-Expected: `predicted_per_second` ≈ 38–40 (decode), prompt eval ≈ 200 t/s in the
-`timings` block.
+Expected: `predicted_per_second` ≈ 39–42 (decode), `prompt_per_second` ≈ 200–380
+(prefill), all on HTP0. No `su` anywhere in this path.
 
 ---
 
@@ -179,6 +179,26 @@ Drop any compatible GGUF into `$HOME/npu-runtime/models/` (no-root) or
 - Override the download with `MODEL_URL` / `MODEL_NAME` env vars before
   `install.sh`.
 
+### Drop-in models from shared storage (`/sdcard/npu-models/`)
+
+Both installers create a public model folder. Copy **any HTP-supported GGUF**
+there (from a PC via MTP, a file manager, or `cp`) and it appears in the header
+dropdown automatically — no root, no reinstall:
+
+```bash
+mkdir -p /sdcard/npu-models
+# example: cp /sdcard/Download/my-model-Q4_0.gguf /sdcard/npu-models/
+ls -lh /sdcard/npu-models
+```
+
+Reload the chat page, select the model, and the engine restarts on HTP0 with
+the same HMX flags. Supported quants: **Q4_0, Q8_0, MXFP4, FP32**. Q4_K/Q5_K/
+Q6_K fall back to CPU — avoid them. If `/sdcard` is not visible to Termux,
+run `termux-setup-storage` once and grant storage access.
+
+The app-private folder (`~/npu-runtime/models` or `/data/local/tmp/qwen-npu/models`)
+still works too; both are listed in the picker.
+
 ---
 
 ## Daily use / manual control
@@ -190,9 +210,9 @@ D="$HOME/npu-runtime"
 nohup "$D/scripts/start-ui.sh"  >"$D/ui.log"     2>&1 </dev/null &
 nohup "$D/scripts/start-npu.sh" >"$D/server.log" 2>&1 </dev/null &
 
-curl -X POST http://127.0.0.1:8088/api/engine/start
-curl -X POST http://127.0.0.1:8088/api/engine/stop
-curl http://127.0.0.1:8088/api/health
+curl -X POST http://127.0.0.1:8080/api/engine/start
+curl -X POST http://127.0.0.1:8080/api/engine/stop
+curl http://127.0.0.1:8080/api/health
 
 "$D/scripts/ask.sh" "What is 2+2?" 256
 ```
@@ -209,7 +229,7 @@ app/search.py         live web search (DDG/Bing, ranking, direct page fetch)
 app/static/           web UI (shows live search status + source links)
 scripts/install-noroot.sh  one-shot NO-ROOT installer (app-private storage)
 scripts/install.sh    one-shot root installer (runtime + model + app + boot hook)
-scripts/start-ui.sh   UI listener on :8088
+scripts/start-ui.sh   UI listener on :8080
 scripts/start-npu.sh  llama-server on HTP0 :8090 (HMX flags)
 scripts/ask.sh        one-shot llama-cli with the same HMX flags
 scripts/99-npu-ui.sh  boot hook -> /data/adb/service.d

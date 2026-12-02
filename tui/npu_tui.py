@@ -2,12 +2,12 @@
 """NPU TUI — Claude-Code-style terminal chat for the local Hexagon NPU models.
 
 Runs against the local llama-server (OpenAI-compatible) on :8090, or the UI
-proxy on :8088. Supports streaming, tool calling, thinking mode, model switching,
+proxy on :8080. Supports streaming, tool calling, thinking mode, model switching,
 mouse clicks and scrolling (Textual).
 
 Usage:
   python3 tui/npu_tui.py            # default: http://127.0.0.1:8090
-  NPU_BASE=http://127.0.0.1:8088 python3 tui/npu_tui.py
+  NPU_BASE=http://127.0.0.1:8080 python3 tui/npu_tui.py
 """
 import json
 import os
