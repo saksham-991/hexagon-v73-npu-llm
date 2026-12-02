@@ -1,8 +1,23 @@
-# NPU LLM — local AI on the Hexagon NPU (v73)
+# NPU LLM — local AI on Qualcomm Hexagon (v73+)
 
-Local chat stack tested **Xiaomi Pad 7 / Snapdragon 7+ Gen 3 (SM7675), Hexagon v73**.
-Inference runs **on the NPU only** (`--device HTP0 -ngl 99`) — no CPU or Adreno/GPU
-tensor offload. Real **HMX** tensor cores are enabled (not the slow HVX fallback).
+Local chat stack for **any Snapdragon Android device with a Hexagon v73 or newer
+NPU** — not tied to Xiaomi. Developed and verified on a Xiaomi Pad 7
+(SM7675 / Hexagon v73), but the runtime, installer and chat UI are generic:
+inference runs **on the NPU only** (`--device HTP0 -ngl 99`) with no CPU or
+Adreno/GPU tensor offload. Real **HMX** tensor cores are enabled (not the slow
+HVX fallback). The bundled runtime also ships HTP kernels for v75, v79, v81 and
+v85, so newer Hexagon generations are covered too.
+
+## Device compatibility (paste this first, no root needed)
+
+```bash
+bash scripts/check-device.sh
+```
+
+Requirements: `libcdsprpc.so` must be a public vendor library, an unsigned cDSP
+PD shell must exist, and ~2 GB RAM must be free for a 1.7B Q4_0 model. Tested on
+SM7675 (Hexagon v73, Android 16). Other v73+ Snapdragons with the same vendor
+setup work the same way.
 
 Measured on-device with `LFM-3-Coder-Claude-Distill-Q4_0` (1.7B, Q4_0):
 
@@ -41,6 +56,7 @@ fi
 cd "$HOME/npu-llm"
 git fetch origin
 git checkout -B LATEST origin/LATEST
+bash scripts/check-device.sh   # optional: confirm your Hexagon/NPU is compatible
 bash scripts/install-noroot.sh
 ```
 
@@ -227,6 +243,7 @@ Root equivalent: `su -c '/data/local/tmp/qwen-npu/scripts/start-ui.sh'` etc.
 app/server.py         chat UI + proxy, engine lifecycle API, search SSE events
 app/search.py         live web search (DDG/Bing, ranking, direct page fetch)
 app/static/           web UI (shows live search status + source links)
+scripts/check-device.sh   non-root Hexagon/NPU compatibility check
 scripts/install-noroot.sh  one-shot NO-ROOT installer (app-private storage)
 scripts/install.sh    one-shot root installer (runtime + model + app + boot hook)
 scripts/start-ui.sh   UI listener on :8080

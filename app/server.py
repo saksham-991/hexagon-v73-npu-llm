@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Xiaomi Pad 7 pure-NPU LLM web app backend (stdlib only).
+Generic Hexagon NPU LLM web app backend (v73+; tested on Xiaomi Pad 7) (stdlib only).
 
 - Serves the Material You chat UI
 - Proxies streaming chat to llama-server (Hexagon NPU)
