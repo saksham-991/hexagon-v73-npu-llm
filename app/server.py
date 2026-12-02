@@ -24,9 +24,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 MODELS_DIR = os.environ.get("MODELS_DIR", "/data/local/tmp/qwen-npu/models")
+# Extra user-drop model folder on shared storage. Any Q4_0/Q8_0/MXFP4/FP32
+# GGUF placed here shows up in the UI picker without root.
+DROP_MODELS_DIR = os.environ.get("DROP_MODELS_DIR", "/sdcard/npu-models")
 
 LLAMA = os.environ.get("LLAMA_BASE", "http://127.0.0.1:8090")
-APP_PORT = int(os.environ.get("APP_PORT", "8088"))
+APP_PORT = int(os.environ.get("APP_PORT", "8080"))
 CTX = int(os.environ.get("CTX_SIZE", "8192"))
 SUMMARY_RATIO = float(os.environ.get("SUMMARY_RATIO", "0.65"))
 SUMMARY_MAX_TOKENS = int(os.environ.get("SUMMARY_MAX_TOKENS", "700"))
@@ -63,16 +66,34 @@ _SWITCHING = [False]
 ENGINE_DIR = os.path.dirname(MODELS_DIR)
 
 
+def _llama_pids():
+    # pgrep -x is unreliable for binaries started as ./bin/llama-server (it
+    # misses the live process and only sees defunct children). Scan /proc by
+    # comm instead, which works both as root and as an unprivileged app.
+    pids = []
+    me = os.getpid()
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == me:
+            continue
+        try:
+            with open("/proc/%s/comm" % name) as f:
+                comm = f.read().strip()
+        except Exception:
+            continue
+        if comm == "llama-server":
+            pids.append(int(name))
+    return pids
+
+
 def _kill_all_llama(sig=signal.SIGTERM):
-    try:
-        out = subprocess.check_output(["pgrep", "-x", "llama-server"], text=True, stderr=subprocess.DEVNULL)
-        for pid in out.split():
-            try:
-                os.kill(int(pid), sig)
-            except Exception:
-                pass
-    except Exception:
-        subprocess.run(["pkill", "-x", "llama-server"], check=False)
+    pids = _llama_pids()
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except Exception:
+            pass
+    if pids:
+        time.sleep(1.0)  # let the old listener release port 8090 before rebind
 
 def engine_start(wait=True):
     if llama_health():
@@ -127,6 +148,15 @@ def _idle_watchdog():
         except Exception:
             pass
 
+def _model_dirs():
+    dirs = [MODELS_DIR]
+    if DROP_MODELS_DIR and os.path.isdir(DROP_MODELS_DIR):
+        a = os.path.abspath(DROP_MODELS_DIR)
+        if a not in [os.path.abspath(d) for d in dirs]:
+            dirs.append(DROP_MODELS_DIR)
+    return dirs
+
+
 def _models():
     out = []
     try:
@@ -134,7 +164,7 @@ def _models():
         try:
             r = llama_json("/props", timeout=10)
             mp = (r.get("model_path") or "").split("\x00")[0]
-            active_file = os.path.basename(mp)
+            active_file = mp
         except Exception:
             pass
         if not active_file:
@@ -143,24 +173,38 @@ def _models():
                     active_file = f.read().strip()
             except Exception:
                 active_file = "model.gguf"
-        for n in sorted(os.listdir(MODELS_DIR)):
-            if not n.lower().endswith(".gguf"):
-                continue
-            p = os.path.join(MODELS_DIR, n)
-            out.append({"name": n[:-5], "file": n, "size": os.path.getsize(p), "active": n == active_file})
+        seen = set()
+        for d in _model_dirs():
+            for n in sorted(os.listdir(d)):
+                if not n.lower().endswith(".gguf"):
+                    continue
+                p = os.path.join(d, n)
+                if not os.path.isfile(p) or p in seen:
+                    continue
+                seen.add(p)
+                # Pickers send `file` back to /api/models/select. Models on
+                # shared storage need an absolute path so the engine can load
+                # them from outside the app-private directory.
+                file_value = n if os.path.abspath(d) == os.path.abspath(MODELS_DIR) else p
+                out.append({"name": n[:-5], "file": file_value, "size": os.path.getsize(p),
+                            "active": os.path.abspath(p) == os.path.abspath(active_file)
+                            if os.path.isabs(active_file) else n == os.path.basename(active_file)})
     except Exception:
         pass
     return out
 
 
 def _select_model(name):
-    if not name.endswith(".gguf"):
-        name += ".gguf"
-    p = os.path.join(MODELS_DIR, name)
-    if not os.path.isfile(p):
+    if os.path.isabs(name):
+        p = name
+    else:
+        if not name.endswith(".gguf"):
+            name += ".gguf"
+        p = os.path.join(MODELS_DIR, name)
+    if not os.path.isfile(p) or not p.lower().endswith(".gguf"):
         return {"ok": False, "error": "model not found"}
     with open(os.path.join(MODELS_DIR, "selected"), "w") as f:
-        f.write(name)
+        f.write(p)
     _SWITCHING[0] = True
     try:
         engine_stop()
@@ -177,7 +221,7 @@ def _select_model(name):
             time.sleep(0.5)
             if llama_health():
                 LAST_ACTIVITY[0] = time.time()
-                return {"ok": True, "model": name[:-5]}
+                return {"ok": True, "model": os.path.basename(name)[:-5]}
         return {"ok": False, "error": "engine did not restart"}
     finally:
         _SWITCHING[0] = False

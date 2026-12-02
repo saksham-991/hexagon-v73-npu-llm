@@ -16,6 +16,8 @@ MIN_MODEL_BYTES=900000000
 
 log() { echo "[install] $*"; }
 
+mkdir -p /sdcard/npu-models 2>/dev/null || true
+
 log "1/5 fetching llama.cpp $LLAMA_BUILD Snapdragon runtime (HMX-capable, v73)"
 mkdir -p "$DIR"
 TMP=$(mktemp -d)
@@ -62,7 +64,7 @@ cp -f "$ROOT_SRC/scripts/"*.sh "$DIR/scripts/"
 chmod 755 "$DIR/scripts"/*.sh
 chmod 644 "$DIR/app/server.py" "$DIR/app/static/"*
 
-log "4/5 installing boot listener (starts UI on :8088 at boot, model stays unloaded)"
+log "4/5 installing boot listener (starts UI on :8080 at boot, model stays unloaded)"
 if [ -d /data/adb/service.d ]; then
   cp -f "$ROOT_SRC/scripts/99-npu-ui.sh" /data/adb/service.d/99-npu-ui.sh
   chmod 755 /data/adb/service.d/99-npu-ui.sh
@@ -85,7 +87,7 @@ Done. Now start the UI (it auto-loads the model when a page connects):
   setsid /data/local/tmp/qwen-npu/scripts/start-ui.sh \
     >/data/local/tmp/qwen-npu/ui.log 2>&1 </dev/null &
 
-Then open http://127.0.0.1:8088 in Chrome.
+Then open http://127.0.0.1:8080 in Chrome.
 
 One-shot question: su -c '/data/local/tmp/qwen-npu/scripts/ask.sh "question" 256'
 EOF

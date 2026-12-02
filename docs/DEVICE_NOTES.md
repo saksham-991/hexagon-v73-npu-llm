@@ -106,6 +106,11 @@ Requirements / findings:
   still does all matrix ops (a CPU could never sustain 200+ t/s prefill).
 - Without root there is no `/data/adb/service.d` boot hook; paste the two
   `nohup` start commands after each reboot, or use Termux:Boot.
+- `/sdcard/npu-models/` is created by both installers as a user-drop model
+  folder. `server.py` scans `MODELS_DIR` plus `DROP_MODELS_DIR` and sends
+  absolute paths for shared-storage models; `start-npu.sh` accepts absolute
+  paths in `models/selected`, so any Q4_0/Q8_0/MXFP4/FP32 GGUF dropped there
+  gets the same HMX/HTP0 acceleration without root or reinstall.
 
 ## Gotchas
 
@@ -125,7 +130,7 @@ Requirements / findings:
      `vendor.qti.hardware.dsp@1.0`, ...) that the app namespace cannot resolve.
 - Conclusion: the reliable design is the **wrapper**: root `setsid` starts llama-server and the
   Python UI in Termux's namespace (where `/vendor/lib64` is visible), and the APK is a fullscreen
-  WebView to `127.0.0.1:8088`.
+  WebView to `127.0.0.1:8080`.
 - Stable signing is required for data (model) persistence across updates. The keystore is stored
   as the `signing` release asset and fetched by CI.
 - Prompt effects are large at 1.2B: a system prompt mentioning "exact commands" caused the model

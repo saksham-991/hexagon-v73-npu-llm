@@ -19,6 +19,10 @@ log() { echo "[install-noroot] $*"; }
 
 log "runtime directory: $DIR"
 mkdir -p "$DIR/bin" "$DIR/lib" "$DIR/models" "$DIR/app/static" "$DIR/scripts"
+# Shared-storage drop folder: any compatible GGUF copied here appears in the
+# UI model picker. If Termux lacks storage permission, termux-setup-storage
+# fixes it; the installer still succeeds without it.
+mkdir -p /sdcard/npu-models 2>/dev/null || log "no /sdcard access yet (run termux-setup-storage if you want drop-in models)"
 
 log "1/5 downloading llama.cpp $LLAMA_BUILD Snapdragon runtime (HMX-capable)"
 TMP=$(mktemp -d "$DIR/.tmp.XXXXXX")
@@ -76,7 +80,7 @@ Done. Start the listener and the NPU engine (normal user, no root):
   nohup "$DIR/scripts/start-ui.sh" >"$DIR/ui.log" 2>&1 </dev/null &
   nohup "$DIR/scripts/start-npu.sh" >"$DIR/server.log" 2>&1 </dev/null &
 
-Then open http://127.0.0.1:8088 in Chrome.
+Then open http://127.0.0.1:8080 in Chrome.
 
 One-shot question: "$DIR/scripts/ask.sh" "What is 2+2?" 256
 

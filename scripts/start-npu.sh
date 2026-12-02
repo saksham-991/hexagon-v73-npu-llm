@@ -21,7 +21,12 @@ export GGML_HEXAGON_OPQUEUE="${GGML_HEXAGON_OPQUEUE:-32}"
 export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
 
 SEL=$(cat "$DIR/models/selected" 2>/dev/null)
-if [ -n "$SEL" ] && [ -f "$DIR/models/$SEL" ]; then
+if [ -z "$SEL" ]; then
+  MODEL="${MODEL:-$DIR/models/model.gguf}"
+elif [ "${SEL#/}" != "$SEL" ] && [ -f "$SEL" ]; then
+  # Absolute path: a model dropped into /sdcard/npu-models or elsewhere.
+  MODEL="$SEL"
+elif [ -f "$DIR/models/$SEL" ]; then
   MODEL="$DIR/models/$SEL"
 else
   MODEL="${MODEL:-$DIR/models/model.gguf}"
