@@ -200,19 +200,91 @@ function codeBlockHTML(lang, code) {
   const l = (lang || "text").toLowerCase();
   return `<div class="codeblock"><div class="code-head"><span class="code-lang">${esc(l)}</span><button class="copy-code">Copy</button></div><pre><code>${highlight(code, l)}</code></pre></div>`;
 }
+function inlineMd(s) {
+  let h = esc(s);
+  h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  h = h.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  h = h.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+  h = h.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return h;
+}
+function mdCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(x => x.trim());
+}
+function mdTableDivider(line) {
+  if (!line.includes("|")) return false;
+  const parts = mdCells(line);
+  return parts.length >= 2 && parts.every(c => /^:?-+:?$/.test(c));
+}
+function mdBlockStart(line) {
+  return /^\s*(#{1,3}\s|[-*]\s|\d+\.\s|>\s?|---\s*$|\u0000)/.test(line) || mdTableDivider(line);
+}
 function md(s) {
   const blocks = [];
   s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (m, lang, code) => {
     blocks.push(codeBlockHTML(lang, code));
     return `\u0000${blocks.length - 1}\u0000`;
   });
-  let h = esc(s);
-  h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
-  h = h.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-  h = h.replace(/\*([^*\n]+)\*/g, "<i>$1</i>");
-  h = h.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  h = h.replace(/\u0000(\d+)\u0000/g, (m, i) => blocks[+i]);
-  return h;
+  const lines = s.split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    const ph = ln.match(/^\u0000(\d+)\u0000$/);
+    if (ph) { out.push(blocks[+ph[1]]); i++; continue; }
+    const head = ln.match(/^\s*(#{1,3})\s+(.*)$/);
+    if (head) {
+      out.push(`<div class="md-h${head[1].length}">${inlineMd(head[2])}</div>`);
+      i++; continue;
+    }
+    if (ln.includes("|") && i + 1 < lines.length && mdTableDivider(lines[i + 1])) {
+      const cols = mdCells(ln);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(mdCells(lines[i])); i++;
+      }
+      out.push('<div class="md-table-wrap"><table><thead><tr>' +
+        cols.map(c => `<th>${inlineMd(c)}</th>`).join("") +
+        "</tr></thead><tbody>" +
+        rows.map(r => "<tr>" + r.map(c => `<td>${inlineMd(c)}</td>`).join("") + "</tr>").join("") +
+        "</tbody></table></div>");
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(inlineMd(lines[i].replace(/^\s*[-*]\s+/, ""))); i++;
+      }
+      out.push("<ul>" + items.map(x => `<li>${x}</li>`).join("") + "</ul>");
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(inlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))); i++;
+      }
+      out.push("<ol>" + items.map(x => `<li>${x}</li>`).join("") + "</ol>");
+      continue;
+    }
+    if (/^\s*>\s?/.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        items.push(inlineMd(lines[i].replace(/^\s*>\s?/, ""))); i++;
+      }
+      out.push("<blockquote>" + items.join("<br>") + "</blockquote>");
+      continue;
+    }
+    if (/^\s*(---|\*\*\*)\s*$/.test(ln)) { out.push("<hr>"); i++; continue; }
+    if (!ln.trim()) { i++; continue; }
+    const para = [inlineMd(ln.trim())];
+    i++;
+    while (i < lines.length && lines[i].trim() && !mdBlockStart(lines[i])) {
+      para.push(inlineMd(lines[i].trim())); i++;
+    }
+    out.push("<p>" + para.join("<br>") + "</p>");
+  }
+  return out.join("").replace(/\u0000(\d+)\u0000/g, (m, j) => blocks[+j]);
 }
 msgsEl.addEventListener("click", (e) => {
   const b = e.target.closest(".copy-code");
