@@ -33,11 +33,19 @@ else
 fi
 if [ ! -f "$MODEL" ]; then MODEL="$DIR/models/model.gguf"; fi
 CTX="${CTX:-8192}"
+PORT="${PORT:-8090}"
+
+# Idempotent: don't try to bind 8090 twice if the engine is already up.
+if command -v curl >/dev/null 2>&1 && \
+   curl -fsS -m 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+  echo "llama-server already running on http://127.0.0.1:${PORT} — nothing to do"
+  exit 0
+fi
 
 exec ./bin/llama-server \
   -m "$MODEL" \
   --device HTP0 -ngl 99 \
   -t 4 -fa on -c "$CTX" -b 256 -ub 256 -np 1 \
-  --host 127.0.0.1 --port "${PORT:-8090}" \
+  --host 127.0.0.1 --port "$PORT" \
   --jinja --reasoning-format deepseek \
   --no-webui
