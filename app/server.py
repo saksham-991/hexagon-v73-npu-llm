@@ -387,7 +387,7 @@ class Handler(BaseHTTPRequestHandler):
 
             # search module emits its own "start" event with the query
             try:
-                results = ddg_search(q, n=6, progress=_sprogress)
+                results = ddg_search(q, progress=_sprogress)
             except Exception as e:
                 results = []
                 self._sse({"type": "search", "count": 0, "query": q, "error": str(e)})

@@ -482,11 +482,12 @@ async function send() {
     } else if (ev.type === "usage") {
       setCtx(ev.tokens, ev.ctx);
     } else if (ev.type === "search_status") {
-      if (ev.stage === "start") searchText(`Preparing web search for “${ev.query}”…`);
+      if (ev.stage === "start") searchText(`Researching “${ev.query}” — up to ${ev.target} sources…`);
+      else if (ev.stage === "query") searchText(`Query ${ev.index}/${ev.total}: “${ev.detail}” (${ev.have} good sources so far)…`);
       else if (ev.stage === "engine") searchText(`Searching ${ev.detail} for “${ev.query}”…`);
       else if (ev.stage === "engine_done") searchText(`${ev.detail}: ${ev.count} results`);
       else if (ev.stage === "reading") searchText(`Reading ${ev.detail}…`);
-      else if (ev.stage === "done") searchText(`Found ${ev.count} live web results`, true);
+      else if (ev.stage === "done") searchText(`Found ${ev.count} live web results from ${ev.queries} queries`, true);
       else if (ev.stage === "engine_error") searchText(`${ev.detail} — trying another engine…`);
     } else if (ev.type === "search") {
       if (ev.error) {

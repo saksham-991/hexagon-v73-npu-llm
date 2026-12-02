@@ -8,6 +8,7 @@ what surface GitHub, physics and NCERT pages.
 """
 import html
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -45,6 +46,16 @@ AUTHORITY = ("github.com", "wikipedia.org", "stackoverflow.com", "stackexchange.
              "ncert.nic.in", "developer.android.com", "source.android.com",
              "docs.python.org", "developer.mozilla.org", "arxiv.org",
              "huggingface.co", "reuters.com", "bbc.com", "ncertbooks.org")
+
+# Adaptive research budget. "As many searches as needed" is bounded by the
+# device's 8K context and ~1.8 GB RAM, not by an arbitrary six-result cap.
+# Raise these env vars if you have a bigger context / more free RAM.
+TARGET_RESULTS = int(os.environ.get("SEARCH_TARGET_RESULTS", "12"))
+MAX_QUERIES = int(os.environ.get("SEARCH_MAX_QUERIES", "6"))
+MAX_RESULTS = int(os.environ.get("SEARCH_MAX_RESULTS", "16"))
+MAX_PAGES = int(os.environ.get("SEARCH_MAX_PAGES", "6"))
+EXCERPT_CHARS = int(os.environ.get("SEARCH_EXCERPT_CHARS", "900"))
+CONTEXT_CHARS = int(os.environ.get("SEARCH_CONTEXT_CHARS", "9000"))
 
 
 def _progress(cb, stage, detail, **extra):
@@ -161,6 +172,43 @@ def _hints(query):
     return set(out)
 
 
+def _derive_queries(query, hints):
+    """Ordered follow-up queries that complement the original question.
+
+    Deterministic expansion (no second model call, no extra NPU load): the
+    original query, authority-domain variants, a keyword-only query, and an
+    intent-specific refinement. The caller stops as soon as enough distinct,
+    relevant sources have been found.
+    """
+    queries = [query]
+    year = str(time.gmtime().tm_year)
+    recent = bool(re.search(r"\b(latest|recent|new|today|now|current|update|news|20\d\d)\b",
+                            query, re.I))
+    if recent and not re.search(r"20\d\d", query):
+        queries.append(query + " " + year)
+    for h in sorted(hints)[:2]:
+        queries.append("site:%s %s" % (h, query))
+    terms = sorted(_terms(query), key=lambda w: (-len(w), w))[:6]
+    if len(terms) >= 2:
+        queries.append(" ".join(terms))
+    if re.search(r"\b(code|implement|python|javascript|java|api|error|bug|docs|sdk)\b",
+                 query, re.I):
+        queries.append(query + " documentation examples")
+    elif recent:
+        queries.append(query + " official announcement release notes")
+    elif re.search(r"\b(why|how|explain|what|compare|vs)\b", query, re.I):
+        queries.append(query + " in depth explanation")
+
+    out, seen = [], set()
+    for q in queries:
+        q = q.strip()
+        key = re.sub(r"\s+", " ", q.lower())
+        if key and key not in seen:
+            seen.add(key)
+            out.append(q)
+    return out
+
+
 def _score(rec, terms, hints, index):
     text = (rec.get("title", "") + " " + rec.get("snippet", "") + " " + rec.get("url", "")).lower()
     hits = sum(1 for t in terms if t in text)
@@ -205,26 +253,17 @@ def _fetch_page(url, max_chars=1500):
         return ""
 
 
-def ddg_search(query, n=6, progress=None):
-    """Return relevance-ranked live web results for query.
-
-    progress(stage, detail, **extra) is an optional callback used by the SSE UI.
-    """
-    query = (query or "").strip()
-    if not query:
-        return []
-    cb = progress
-    _progress(cb, "start", query)
-
+def _search_once(query, n, cb):
+    """Collect and score results for one query from DDG + Bing, no page fetches."""
     terms = _terms(query)
     hints = _hints(query)
-    recent = bool(re.search(r"\b(latest|recent|new|today|now|current|update|news|20\d\d)\b", query, re.I))
+    recent = bool(re.search(r"\b(latest|recent|new|today|now|current|update|news|20\d\d)\b",
+                            query, re.I))
     year = str(time.gmtime().tm_year)
     search_q = query if re.search(r"20\d\d", query) or not recent else (query + " " + year)
 
     collected = []
-    engines = [lambda: _ddg(search_q, n, cb), lambda: _bing(search_q, n, cb)]
-    for fn in engines:
+    for fn in (lambda: _ddg(search_q, n, cb), lambda: _bing(search_q, n, cb)):
         try:
             got = fn()
         except Exception as e:
@@ -251,20 +290,67 @@ def ddg_search(query, n=6, progress=None):
     for i, r in enumerate(results):
         r["domain"] = domain(r.get("url", ""))
         r["score"] = _score(r, terms, hints, i)
-    results = sorted(results, key=lambda r: r["score"], reverse=True)
+    return sorted(results, key=lambda r: r["score"], reverse=True)
 
+
+def ddg_search(query, n=None, progress=None):
+    """Return as many distinct, relevant live results as the budget allows.
+
+    Runs the original query plus deterministic follow-ups (authority-site,
+    keyword-only and intent variants), stopping early once TARGET_RESULTS good
+    sources are found or MAX_QUERIES is reached. Only the best MAX_PAGES pages
+    are fetched for excerpts, bounded by CONTEXT_CHARS so the injected system
+    message cannot crowd out the chat on an 8K context.
+    """
+    query = (query or "").strip()
+    if not query:
+        return []
+    cb = progress
+    target = TARGET_RESULTS if n is None else max(1, min(int(n), MAX_RESULTS))
+    hints = _hints(query)
+    queries = _derive_queries(query, hints)[:MAX_QUERIES]
+    per_query = max(target, 8)
+    _progress(cb, "start", query, queries=len(queries), target=target)
+
+    collected, used = [], 0
+    for i, q in enumerate(queries):
+        unique = _dedupe(collected)
+        good_now = sum(1 for r in unique if r.get("score", 0) >= 2.0 or any(
+            h in domain(r.get("url", "")) for h in hints))
+        if good_now >= target:
+            break
+        used = i + 1
+        _progress(cb, "query", q, index=used, total=len(queries), have=good_now)
+        try:
+            collected.extend(_search_once(q, per_query, cb))
+        except Exception as e:
+            _progress(cb, "engine_error", str(e)[:120])
+            continue
+
+    results = _dedupe(collected)
+    terms = _terms(query)
+    for i, r in enumerate(results):
+        r["domain"] = domain(r.get("url", ""))
+        r["score"] = _score(r, terms, hints, i)
+    results.sort(key=lambda r: r["score"], reverse=True)
     filtered = [r for r in results if r["score"] >= 1.7 or any(
         h in r["domain"] for h in hints)]
-    results = (filtered or results)[:n]
+    results = (filtered or results)[:target]
 
-    for r in results[:3]:
+    budget = CONTEXT_CHARS
+    for r in results[:MAX_PAGES]:
+        if budget <= 0:
+            break
         if not r.get("url", "").startswith("http"):
             continue
         _progress(cb, "reading", r["domain"], url=r["url"])
-        r["content"] = _fetch_page(r["url"])
+        limit = min(EXCERPT_CHARS, budget)
+        r["content"] = _fetch_page(r["url"], limit)
         if not r["content"]:
             time.sleep(0.6)
-            r["content"] = _fetch_page(r["url"], 1200)
+            r["content"] = _fetch_page(r["url"], limit)
+        budget -= len(r.get("content", ""))
 
-    _progress(cb, "done", "%d results" % len(results), count=len(results))
+    _progress(cb, "done", "%d results from %d queries" % (len(results), used),
+              count=len(results), queries=used)
     return results

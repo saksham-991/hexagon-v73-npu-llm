@@ -160,11 +160,17 @@ Expected: `predicted_per_second` ≈ 39–42 (decode), `prompt_per_second` ≈ 2
 - **On-demand loading**: model starts when a chat page connects, unloads when the
   page closes, with an idle watchdog as a safety net
 - **Live health dot** (1 s polling)
-- **Web search that actually works**: keyless DuckDuckGo HTML + Bing web search,
+- **Adaptive multi-query web research**: starts with your question, then runs
+  derived authority-site (`site:developer.android.com …`), keyword-only and
+  intent-specific queries until it has enough distinct, relevant sources —
+  stopping early once the target is met. Keyless DuckDuckGo HTML + Bing,
   relevance-ranked with site hints (GitHub, NCERT, physics, Android/dev docs,
-  arXiv/HuggingFace) and direct page excerpts. The UI shows **live status**
-  ("Searching DuckDuckGo…", "Reading developer.android.com…") and a numbered
-  list of source links with domains. No broken reader proxy, no news-only feeds.
+  arXiv/HuggingFace) and direct excerpts from the best pages. Default budget:
+  12 results / up to 6 queries / 6 pages fetched / 900 chars per excerpt, all
+  tunable with `SEARCH_TARGET_RESULTS`, `SEARCH_MAX_QUERIES`, `SEARCH_MAX_PAGES`,
+  `SEARCH_EXCERPT_CHARS`, `SEARCH_CONTEXT_CHARS`. The UI shows live status
+  ("Query 2/6: …", "Reading developer.android.com…") and a numbered list of
+  source links. No broken reader proxy, no news-only feeds.
 - Auto context compaction at 85%: lossless summary, then continues
 - IDE-style code blocks with syntax colours and per-block copy
 - Claude-Code-style terminal UI (`scripts/start-tui.sh`) and Pad7 SysMon app
