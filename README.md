@@ -64,15 +64,22 @@ bash scripts/install-noroot.sh
 
 ```bash
 D="$HOME/npu-runtime"
+for p in /proc/[0-9]*; do
+  pid=${p#/proc/}
+  [ "$pid" = "$$" ] && continue
+  comm=$(cat "$p/comm" 2>/dev/null)
+  cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+  case "$comm:$cmd" in
+    llama-server*|*"$D/app/server.py"*) kill -9 "$pid" 2>/dev/null ;;
+  esac
+done
+sleep 1
 nohup "$D/scripts/start-ui.sh"   >"$D/ui.log"     2>&1 </dev/null &
 nohup "$D/scripts/start-npu.sh"  >"$D/server.log" 2>&1 </dev/null &
-sleep 2
+sleep 8
 curl http://127.0.0.1:8080/api/health
 echo "Open http://127.0.0.1:8080 in Chrome"
 ```
-
-Both start scripts are **idempotent**: if a listener is already running they
-print "already running" and exit 0, so pasting this block twice is harmless.
 
 ### 4. Open the chat
 
