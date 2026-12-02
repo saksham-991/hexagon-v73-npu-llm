@@ -1,197 +1,260 @@
-# NPU LLM — local AI on the Hexagon NPU
+# NPU LLM — local AI on the Hexagon NPU (v73)
 
-Local chat stack tested on Xiaomi Pad 7 ** (Snapdragon 7+ Gen 3 / SM7675, Hexagon v73).
-Inference runs **on the NPU only** (`--device HTP0 -ngl 99`) — no GPU or CPU layer offload.
+Local chat stack for **Xiaomi Pad 7 / Snapdragon 7+ Gen 3 (SM7675), Hexagon v73**.
+Inference runs **on the NPU only** (`--device HTP0 -ngl 99`) — no CPU or Adreno/GPU
+tensor offload. Real **HMX** tensor cores are enabled (not the slow HVX fallback).
 
-Default model: **Qwen3-1.7B-Q4_0** (1.05 GB), 8192 context, real thinking toggle.
-Other `Q4_0` GGUFs in the models folder are selectable at runtime (e.g. the
-bundled LFM2-1.2B-Q4_0, or LFM3-1.7B via `scripts/add-lfm3.sh`). Only
-Q4_0 / Q8_0 / MXFP4 / FP32 offload to HTP0.
+Measured on-device with `LFM-3-Coder-Claude-Distill-Q4_0` (1.7B, Q4_0):
+
+| | HMX (this setup) | Old HVX workaround |
+|---|---|---|
+| Prefill | **156–263 t/s** (~200 typical) | 60–66 t/s |
+| Decode | **38–40 t/s** | 31–32 t/s |
+| Answers | correct | correct |
+
+> Requires llama.cpp **b12905+**. Older `npu-b1` builds return `inf` on v73 HMX
+> and produce token soup; this installer fetches the fixed upstream build.
 
 ---
 
-## Quick start — copy / paste (no building)
+## Quick start — copy / paste, NO ROOT (nothing to build)
 
-Prerequisites: **Termux**, root (**KernelSU** or **Magisk**), and internet on the tablet.
-Open Termux and paste these blocks one by one.
+Prerequisites: **Termux** (F-Droid build), internet on the tablet. **No root,
+no Magisk, no KernelSU.** Everything is installed into app-private storage
+(`~/npu-runtime`). Verified as an unprivileged `u0_aNNN` Termux process.
 
-### 1. Install the two Termux packages (run as the normal Termux user)
+### 1. Install the two Termux packages
 
 ```bash
 pkg update -y && pkg install -y git curl
 ```
 
-### 2. Become root
+### 2. Clone + install (runtime, model, UI)
+
+Downloads the pre-built **llama.cpp b12905 Snapdragon** runtime (HMX-capable,
+includes `libggml-htp-v73.so`) and a Q4_0 model. No builds, no SDK, no `su`.
+
+```bash
+if [ ! -d "$HOME/npu-llm/.git" ]; then
+  git clone https://github.com/saksham-991/hexagon-v73-npu-llm "$HOME/npu-llm"
+fi
+cd "$HOME/npu-llm"
+git fetch origin
+git checkout -B LATEST origin/LATEST
+bash scripts/install-noroot.sh
+```
+
+### 3. Start the listener and the NPU engine (still no root)
+
+```bash
+D="$HOME/npu-runtime"
+nohup "$D/scripts/start-ui.sh"   >"$D/ui.log"     2>&1 </dev/null &
+nohup "$D/scripts/start-npu.sh"  >"$D/server.log" 2>&1 </dev/null &
+sleep 2
+curl http://127.0.0.1:8088/api/health
+echo "Open http://127.0.0.1:8088 in Chrome"
+```
+
+### 4. Open the chat
+
+```
+http://127.0.0.1:8088
+```
+
+After a reboot, paste block 3 again (no-root has no boot hook). Termux:Boot
+from F-Droid can automate it if you want.
+
+> Measured non-root on this device: **217–228 t/s prefill, 39–42 t/s decode**,
+> HTP0 only. CPU is ~10% of one core (control + tokenizer + FastRPC); tensor
+> math is entirely on the Hexagon NPU. With `GGML_HEXAGON_OPPOLL=1` (the
+> default) one extra core spins polling the DSP queue for ~3 t/s more decode —
+> set `GGML_HEXAGON_OPPOLL=0` if you prefer lower CPU.
+
+---
+
+## Optional: root install (boot hook + `/data/local/tmp`)
+
+If you **do** have root and want the listener to start automatically at boot:
 
 ```bash
 sudo su
-```
-
-### 3. Clone + install everything (runtime, model, UI, boot listener)
-
-This downloads the pre-built NPU runtime from GitHub Releases and the Qwen3-1.7B
-Q4_0 model from Hugging Face (~1.05 GB total). Nothing else needs manual setup.
-
-```bash
-if [ ! -d /data/local/tmp/qwen-npu-llm/.git ]; then
-  git clone https://github.com/saksham-991/xiaomi-pad7-npu-llm /data/local/tmp/qwen-npu-llm
-fi
-cd /data/local/tmp/qwen-npu-llm
-git fetch origin
-git checkout -B LATEST origin/LATEST
+cd /data/local/tmp/qwen-npu-llm 2>/dev/null || {
+  git clone https://github.com/saksham-991/hexagon-v73-npu-llm /data/local/tmp/qwen-npu-llm
+  cd /data/local/tmp/qwen-npu-llm
+}
+git fetch origin && git checkout -B LATEST origin/LATEST
 bash scripts/install.sh
-```
-
-### 4. Start the UI listener
-
-The model itself is **not** loaded yet — it loads automatically when you open the
-page and unloads when you close it (or after 90 s idle).
-
-```bash
-if ! pgrep -f "python3 -u /data/local/tmp/qwen-npu/app/server.py" >/dev/null; then
+if ! pgrep -f "app/server.py" >/dev/null; then
   setsid /data/local/tmp/qwen-npu/scripts/start-ui.sh \
     >/data/local/tmp/qwen-npu/ui.log 2>&1 </dev/null &
 fi
 echo "Open http://127.0.0.1:8088 in Chrome"
 ```
 
-### 5. Open the chat
+The root installer adds `/data/adb/service.d/99-npu-ui.sh`, so the UI listener
+comes back automatically after a reboot; the model loads on demand.
 
-Web UI:
-```
-http://127.0.0.1:8088
-```
+> The installers write `models/selected` for you. Files are named after the
+> actual model (e.g. `Qwen3-1.7B-Q4_0.gguf`), not vague names.
 
-That's it. To get the same setup again after a reboot, nothing is needed — the
-boot hook starts the UI listener automatically; the model load is on demand.
-
-> The installer writes `models/selected` for you, so no manual config is required.
-> Files are named after the actual model (e.g. `Qwen3-1.7B-Q4_0.gguf`), not vague
-> names like `model_Q4.gguf`.
-
-### Optional: add LFM3-1.7B (NPU-compatible QAD-Q4_0)
-
-Still as root:
+### Optional: add LFM3-1.7B
 
 ```bash
-cd /data/local/tmp/qwen-npu-llm && bash scripts/add-lfm3.sh
+bash "$HOME/npu-runtime/scripts/add-lfm3.sh"
 ```
 
-This downloads `LFM3-1.7B-Q4_0.gguf` (~1.0 GB, QAD-Q4_0 quant, HTP0-compatible).
-Reload the page and pick it in the header dropdown.
+Reload the page and select it in the header dropdown.
 
-### Note on Q6_K / higher quants
+### Optional: verify the speed yourself
 
-Q6_K (and Q4_K / Q5_K) are **not supported on this NPU build** — they fall back
-to CPU and run at ~0.5 t/s. Only **Q4_0** (and Q8_0 / MXFP4 / FP32) offload to
-HTP0 at ~20 t/s. The installer therefore ships Q4_0 by default; do not drop
-Q6_K/Q4_K files in expecting NPU speed.
+```bash
+su -c 'curl -s -m 120 http://127.0.0.1:8090/v1/chat/completions \
+ -H "Content-Type: application/json" \
+ -d "{\"model\":\"lfm3\",\"messages\":[{\"role\":\"user\",\"content\":\"Implement a binary search tree in Python with insert, delete, and inorder traversal methods.\"}],\"max_tokens\":180,\"temperature\":0,\"stream\":false}" \
+ | grep -o "\"predicted_per_second\":[0-9.]*,\"predicted_tokens\":[0-9]*"'
+```
+
+Expected: `predicted_per_second` ≈ 38–40 (decode), prompt eval ≈ 200 t/s in the
+`timings` block.
 
 ---
 
 ## Features
 
-- NPU-only inference (`llama.cpp` + `ggml-hexagon`, pinned `npu-b1` build)
+- **NPU-only inference** — all tensor ops on HTP0; HMX tensor cores enabled
+- **Fast, correct attention** — `FA_SELECT=1` + `-fa on` (the corrected v73 path)
 - Chat UI: AMOLED/light themes, streaming, reasoning panel, sessions/history
-- **Model picker** in the header: every GGUF in `/data/local/tmp/qwen-npu/models`,
-  ✓ on the active one. Switching actually kills the old engine and starts the new
-  one (fixed port-8090 bind race)
+- **Model picker** in the header: every GGUF in `$HOME/npu-runtime/models`
+  (no-root) or `/data/local/tmp/qwen-npu/models` (root); ✓ on the active one.
+  Switching kills the old engine and starts the new one.
 - **Thinking toggle** (Qwen3 `enable_thinking`): fast answers or chain-of-thought
 - **On-demand loading**: model starts when a chat page connects, unloads when the
-  page closes, with a 90 s idle watchdog as a safety net
-- **Live health dot**: 1 s polling; red when the engine is down
-- Keyless web search (Bing/DDG via reader proxy) with deep page excerpts
-- Auto context compaction at 85%: lossless bullet summary, then continues
+  page closes, with an idle watchdog as a safety net
+- **Live health dot** (1 s polling)
+- **Web search that actually works**: keyless DuckDuckGo HTML + Bing web search,
+  relevance-ranked with site hints (GitHub, NCERT, physics, Android/dev docs,
+  arXiv/HuggingFace) and direct page excerpts. The UI shows **live status**
+  ("Searching DuckDuckGo…", "Reading developer.android.com…") and a numbered
+  list of source links with domains. No broken reader proxy, no news-only feeds.
+- Auto context compaction at 85%: lossless summary, then continues
 - IDE-style code blocks with syntax colours and per-block copy
-- Separate **Pad7 SysMon** companion app (CPU/GPU/RAM/zram/disk/net/DSP + process lists)
+- Claude-Code-style terminal UI (`scripts/start-tui.sh`) and Pad7 SysMon app
+
+---
+
+## NPU flags (do not change)
+
+```
+# GGML_HEXAGON_MM_SELECT must stay UNSET  -> HMX enabled
+GGML_HEXAGON_FA_SELECT=1    # corrected v73 attention path
+-fa on
+GGML_HEXAGON_OPPOLL=1       # non-blocking dspqueue reads
+GGML_HEXAGON_OPQUEUE=32
+GGML_HEXAGON_POWER_MODE=burst
+--device HTP0 -ngl 99
+```
+
+`-fa off` / `MM_SELECT=1` were only needed on the old broken `npu-b1` build.
+
+## Why not speculative decoding?
+
+Ngram speculative decoding (including the new `ngram-cache`) does exactly what
+you'd expect: acceptance grows as you stay on one topic (measured 0.15 → 0.49
+over 10 same-topic prompts, mean draft length 1.8 → 4.4). It is lossless — the
+target model verifies every draft token. But on HMX the verification overhead
+makes it **slower**: ~32.8 t/s with spec vs **37.1 t/s** without (10 prompts, one
+topic). So it is deliberately left off. Re-enable with `--spec-type ngram-cache`
+only if you prefer topic-repetition speed on a different backend.
+
+## Models
+
+Drop any compatible GGUF into `$HOME/npu-runtime/models/` (no-root) or
+`/data/local/tmp/qwen-npu/models/` (root) and pick it in the header.
+
+- Quantization: **Q4_0** (also Q8_0 / MXFP4 / FP32). Q4_K / Q5_K / Q6_K fall back
+  to CPU and are painfully slow — avoid them.
+- Architecture must be supported by llama.cpp and include a chat template.
+- RAM: weights + KV must stay within ~2 GB pinned. At 8K context a 1.7B Q4_0
+  model uses ~1.5–1.8 GB.
+- Override the download with `MODEL_URL` / `MODEL_NAME` env vars before
+  `install.sh`.
 
 ---
 
 ## Daily use / manual control
 
-Start the UI (returns immediately; the model is loaded by the page):
+No-root (`$D=$HOME/npu-runtime`):
 
 ```bash
-su -c '/data/local/tmp/qwen-npu/scripts/start-ui.sh'
+D="$HOME/npu-runtime"
+nohup "$D/scripts/start-ui.sh"  >"$D/ui.log"     2>&1 </dev/null &
+nohup "$D/scripts/start-npu.sh" >"$D/server.log" 2>&1 </dev/null &
+
+curl -X POST http://127.0.0.1:8088/api/engine/start
+curl -X POST http://127.0.0.1:8088/api/engine/stop
+curl http://127.0.0.1:8088/api/health
+
+"$D/scripts/ask.sh" "What is 2+2?" 256
 ```
 
-Manual engine control:
-
-```bash
-curl -X POST http://127.0.0.1:8088/api/engine/start   # load model onto NPU
-curl -X POST http://127.0.0.1:8088/api/engine/stop    # unload, free RAM
-curl http://127.0.0.1:8088/api/health                 # {"llama":true,"ctx":8192,"model":"..."}
-```
-
-One-shot question from the shell:
-
-```bash
-su -c '/data/local/tmp/qwen-npu/scripts/ask.sh "What is 2+2?" 256'
-```
-
----
-
-## Models
-
-Drop any compatible GGUF into `/data/local/tmp/qwen-npu/models/` and pick it in the header.
-
-- Quantization: **Q4_0** (also Q8_0 / MXFP4 / FP32 when supported by the HTP build).
-  Q4_K / Q5_K / Q6_K fall back to CPU — avoid those.
-- Architecture must be supported by the pinned llama.cpp build and include a chat template.
-- RAM: weights + KV must stay within ~2 GB pinned. At 8K context Qwen3-1.7B uses ~1.5–1.8 GB.
-- The active model is remembered in `models/selected` (the installer sets it on first run).
-- Override the download with `MODEL_URL` / `MODEL_NAME` env vars before running `install.sh`,
-  e.g. `MODEL_URL=... MODEL_NAME=LFM2-1.2B-Q4_0.gguf bash scripts/install.sh`.
-
-## NPU flags (do not change)
-
-```
-GGML_HEXAGON_MM_SELECT=1   # HMX matmul kernels return inf on v73
--fa off                    # flash-attention returns inf on v73
---device HTP0 -ngl 99
-```
-
-With these, all 1856 MUL_MAT and 358 norm/rope/softmax/glu backend tests pass and
-output matches CPU at temperature 0.
+Root equivalent: `su -c '/data/local/tmp/qwen-npu/scripts/start-ui.sh'` etc.
 
 ---
 
 ## Layout
 
 ```
-app/                  chat UI + proxy, search, summarizer, engine lifecycle API
+app/server.py         chat UI + proxy, engine lifecycle API, search SSE events
+app/search.py         live web search (DDG/Bing, ranking, direct page fetch)
+app/static/           web UI (shows live search status + source links)
+scripts/install-noroot.sh  one-shot NO-ROOT installer (app-private storage)
 scripts/install.sh    one-shot root installer (runtime + model + app + boot hook)
-scripts/start-ui.sh   UI listener on :8088 (root; loads/unloads model on demand)
-scripts/start-npu.sh   llama-server on HTP0 :8090
-scripts/99-npu-ui.sh   boot hook -> /data/adb/service.d
-android/              fullscreen wrapper sources (not required for the web UI)
+scripts/start-ui.sh   UI listener on :8088
+scripts/start-npu.sh  llama-server on HTP0 :8090 (HMX flags)
+scripts/ask.sh        one-shot llama-cli with the same HMX flags
+scripts/99-npu-ui.sh  boot hook -> /data/adb/service.d
+android/              fullscreen wrapper sources
 android/sysmon/       Pad7 SysMon app sources
-distill/              trace datasets, generators, training and GGUF export
+tui/                  terminal UI
+distill/              datasets, generators, training and GGUF export
 .github/workflows/    APK builds and CPU LoRA training
 ```
 
 ## Troubleshooting
 
-- **Engine stays red:** `su -c 'cat /data/local/tmp/qwen-npu/server.log'`; confirm root is
-  granted to the shell and `models/selected` points at an existing `.gguf`.
-- **Switching models fails:** check `server.log` for `couldn't bind HTTP server socket`.
-  `curl -X POST http://127.0.0.1:8088/api/engine/stop` then try again.
-- **Speed degraded:** close other heavy apps — RAM pressure evicts the pinned NPU weights.
-- **UI not updating:** hard-reload the page (assets are versioned).
-- **UI not there after reboot:** `su -c 'bash /data/local/tmp/qwen-npu-llm/scripts/install.sh'`
-  reinstalls the boot hook.
-
----
+- **Engine stays red:** no-root check `cat "$HOME/npu-runtime/server.log"`; root
+  check `su -c 'cat /data/local/tmp/qwen-npu/server.log'`. Confirm
+  `models/selected` points at an existing `.gguf`.
+- **Garbage answers / `inf`:** the runtime is too old. Re-run the installer;
+  check `llama-server --version` shows build **12905+**.
+- **Non-root permission denied:** don't run binaries from `/data/local/tmp` —
+  it is `noexec` for apps. Use `~/npu-runtime` via `install-noroot.sh`.
+- **Switching models fails:** check `server.log` for `couldn't bind HTTP server
+  socket`; POST `/api/engine/stop` then retry.
+- **Speed degraded:** close heavy apps — RAM pressure evicts pinned NPU weights.
+- **Search shows no results:** check internet; DDG is primary, Bing is fallback.
+- **UI not there after reboot:** re-run `install.sh` to restore the boot hook.
 
 ## Reproducibility
 
-The NPU runtime is a pinned pre-built release asset
-`llama-cpp-hexagon-v73-android.tar.gz` from `releases/tag/npu-b1`. `install.sh`
-fetches that exact asset via the GitHub API, so a fresh device gets the same
-`llama-server`, `libggml-hexagon.so` and `libggml.so` every time. No local
-NDK build is required. To redo the setup from scratch:
+Both `install.sh` and `install-noroot.sh` fetch the exact same upstream archive:
+
+```
+https://github.com/ggml-org/llama.cpp/releases/download/b12905/llama-b12905-bin-android-arm64-snapdragon.tar.gz
+```
+
+That archive contains `llama-server`, `libggml-hexagon.so` and
+`libggml-htp-v73.so`. No local build or Qualcomm SDK required. Override the
+version with `LLAMA_BUILD=b12905 bash scripts/install-noroot.sh` (or
+`install.sh`) if you want a newer upstream build. To redo from scratch:
 
 ```bash
+# no root
+rm -rf "$HOME/npu-runtime"
+cd "$HOME/npu-llm" && git fetch origin && git checkout -B LATEST origin/LATEST
+bash scripts/install-noroot.sh
+
+# with root
 sudo su
 rm -rf /data/local/tmp/qwen-npu
 cd /data/local/tmp/qwen-npu-llm && git fetch origin && git checkout -B LATEST origin/LATEST

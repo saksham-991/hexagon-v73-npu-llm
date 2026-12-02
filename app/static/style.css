@@ -163,6 +163,18 @@ html[data-theme="light"] .tok-var{color:#953800}
 .cursor::after{content:"";display:inline-block;width:7px;height:15px;background:var(--text);margin-left:2px;vertical-align:-2px;animation:blink 1s steps(2) infinite;border-radius:1px}
 @keyframes blink{50%{opacity:0}}
 
+.search-panel{margin:0 0 10px;border:1px solid var(--outline);border-radius:12px;background:var(--s1);padding:9px 12px;font-size:12.5px;animation:fadeUp .25s var(--ease)}
+.search-live{display:flex;align-items:center;gap:8px;color:var(--text-dim)}
+.search-spin{width:12px;height:12px;border:2px solid var(--outline);border-top-color:var(--secondary);border-radius:50%;animation:searchspin .8s linear infinite;flex:0 0 auto}
+@keyframes searchspin{to{transform:rotate(360deg)}}
+.search-panel.done .search-spin{display:none}
+.search-panel.failed .search-text{color:var(--error)}
+.search-results{margin-top:8px;display:flex;flex-direction:column;gap:5px;max-height:230px;overflow:auto}
+.search-item{display:flex;gap:7px;align-items:baseline;line-height:1.35}
+.search-num{color:var(--text-dim);flex:0 0 auto}
+.search-item a{color:var(--secondary);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search-item a:hover{text-decoration:underline}
+.search-domain{color:var(--text-dim);font-size:11px;flex:0 0 auto;margin-left:auto}
 .event-chip{max-width:780px;margin:0 auto 14px;display:flex;justify-content:center;font-size:11.5px;color:var(--text-dim);animation:msgIn .35s var(--spring)}
 .event-chip .pill{background:var(--s1);border:1px solid var(--outline);padding:5px 12px;border-radius:999px;display:flex;gap:6px;align-items:center;max-width:100%}
 .event-chip .pill b{color:var(--text)}

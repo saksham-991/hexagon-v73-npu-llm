@@ -1,9 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Add the NPU-usable LFM3-1.7B quant (QAD-Q4_0) to the models folder.
-# Run as root: bash scripts/add-lfm3.sh
+# Add an NPU-usable LFM3-1.7B quant to the models folder.
+# Works as root or as a normal Termux user; DIR is derived from this script.
 set -eu
 
-DIR=/data/local/tmp/qwen-npu
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$DIR/models"
 
 NAME="LFM3-1.7B-Q4_0.gguf"

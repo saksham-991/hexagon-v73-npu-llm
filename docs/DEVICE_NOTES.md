@@ -10,21 +10,22 @@
 
 ## Op-level failures found (and why previous attempts were gibberish)
 
-`test-backend-ops -b HTP0` against the CPU reference:
+On older `npu-b1` builds, `test-backend-ops -b HTP0` showed `MUL_MAT` and
+`FLASH_ATTN_EXT` returning `inf` on v73, so `GGML_HEXAGON_MM_SELECT=1` and `-fa off`
+were used as a workaround (correct, but HVX-only: ~32 t/s decode, ~60 t/s prefill).
 
-- `MUL_MAT`: many shapes returned `inf` (HMX tiled kernels). HVX-only path
-  (`GGML_HEXAGON_MM_SELECT=1`) passes **all 1856** cases.
-- `FLASH_ATTN_EXT`: returns `inf` for every mask/kv config on v73. Disabled with `-fa off`;
-  the model then computes attention as MUL_MAT + SOFTMAX + CPY on the NPU, which passes.
-
-Result: coherent English/math answers instead of token soup.
+**Resolved with upstream b12905+** (commits `ca123ba7` HMX act/weight scaling fix and
+`ceefd16d` HMX FA sink fix). HMX now works on v73 with `GGML_HEXAGON_FA_SELECT=1`
+and `-fa on`; `GGML_HEXAGON_MM_SELECT` must stay unset. Verified correct on
+math/code prompts: ~38-40 t/s decode, ~156-263 t/s prefill, HTP0 only.
 
 ## Performance (measured on-device)
 
-| Model | pp (t/s) | tg (t/s) | backend | device |
-| --- | --- | --- | --- | --- |
-| Llama-3.2-1B Q4_0 | 82.3 | 32.3 | llama-bench | HTP0 |
-| Qwen3-1.7B Q4_0 | 49-53 | 21-24 | llama-cli | HTP0 |
+| Model | pp (t/s) | tg (t/s) | backend | device | notes |
+| --- | --- | --- | --- | --- | --- |
+| Llama-3.2-1B Q4_0 | 82.3 | 32.3 | llama-bench | HTP0 | old HVX workaround build |
+| Qwen3-1.7B Q4_0 | 49-53 | 21-24 | llama-cli | HTP0 | old HVX workaround build |
+| LFM-3-Coder-Claude-Distill-Q4_0 (1.7B) | **156-263** | **38-40** | llama-server | HTP0 | b12905, HMX + FA_SELECT=1 |
 
 ## RAM math
 
@@ -49,9 +50,11 @@ mapping pressure on v73.
 ```
 LD_LIBRARY_PATH=/data/local/tmp/qwen-npu/lib:/vendor/lib64
 ADSP_LIBRARY_PATH=/data/local/tmp/qwen-npu/lib
-GGML_HEXAGON_MM_SELECT=1
-GGML_HEXAGON_POWER_MODE=sustained_high_performance
-llama-server ... --device HTP0 -ngl 99 -t 4 -fa off -c 4096 -b 256 -ub 256 -np 1 --jinja
+GGML_HEXAGON_FA_SELECT=1
+GGML_HEXAGON_OPPOLL=1 GGML_HEXAGON_OPQUEUE=32
+GGML_HEXAGON_POWER_MODE=burst
+# GGML_HEXAGON_MM_SELECT must stay UNSET so HMX stays enabled
+llama-server ... --device HTP0 -ngl 99 -t 4 -fa on -c 8192 -b 256 -ub 256 -np 1 --jinja
 ```
 
 `--device HTP0` pins all tensor ops to the Hexagon; OpenCL/GPU and CPU tensor math are
@@ -59,9 +62,16 @@ never selected.
 
 ## Search
 
-DuckDuckGo lite HTML is fetched server-side (keyless, no tracking JS) and parsed for the
-top 5 titles/snippets/URLs; results are injected as a dated system message and cited by
-the model.
+`app/search.py` fetches **DuckDuckGo HTML** server-side (keyless) as the primary general
+web engine, with **Bing** as a second engine and DDG instant answers / Wikipedia as
+fallbacks. Results are relevance-ranked against the query with domain hints for GitHub,
+NCERT, physics, Android/dev docs and arXiv/HuggingFace, and top pages are read directly
+for excerpts. The old `r.jina.ai` reader proxy is gone — it now returns 403 and made
+every search fail silently. Google News was deliberately not used: it hides ordinary
+web results (GitHub, physics, NCERT). The UI receives live `search_status` SSE events
+("Searching DuckDuckGo…", "Reading developer.android.com…", "Found N live web results")
+and renders numbered source links with domains. Results are injected as a dated system
+message and cited as [n].
 
 ## Context compaction at 85%
 
@@ -70,6 +80,32 @@ compaction system prompt (lossless bullets: paths, commands, versions, errors, s
 root causes, fixes, decisions, open questions, latest state). The chat history is replaced
 by `[summary] + last user message`; the UI exposes the summary. This keeps effective
 context unbounded at constant KV size.
+
+## Running without root (verified)
+
+`libcdsprpc.so` is listed in `/vendor/etc/public.libraries.txt`, so an
+unprivileged app can dlopen it. A normal Termux process (`u0_aNNN`,
+`untrusted_app`) can load `libggml-hexagon.so` / `libggml-htp-v73.so` from its
+own private directory and reach the **unsigned cDSP protection domain**
+(`fastrpc_shell_unsigned_3`, domain 3) directly. No `su`, no Magisk, no custom
+skel signing required.
+
+Requirements / findings:
+
+- `/data/local/tmp` is **noexec** for apps — binaries there fail with
+  `Permission denied`. Copy `bin/` and `lib/` into app-private storage
+  (`$HOME/npu-runtime`) and execute from there.
+- `MODELS_DIR` env var makes `app/server.py` fully relocatable; `ENGINE_DIR` is
+  derived from it, so `scripts/start-npu.sh` / `start-ui.sh` work from any path.
+- Measured as non-root (Qwen3-1.7B-Q4_0, HMX): **217-228 t/s prefill,
+  39-42 t/s decode**, HTP0 only — same as root.
+- CPU while generating: with `GGML_HEXAGON_OPPOLL=1` (default) ~100 ticks/s
+  (one full core) because `dspqueue_read` is polled non-blockingly; with
+  `OPPOLL=0` it drops to ~10 ticks/s (~10% of one core) and decode is ~37 t/s.
+  The CPU work is polling/control/tokenization, **not tensor math** — the NPU
+  still does all matrix ops (a CPU could never sustain 200+ t/s prefill).
+- Without root there is no `/data/adb/service.d` boot hook; paste the two
+  `nohup` start commands after each reboot, or use Termux:Boot.
 
 ## Gotchas
 
