@@ -56,7 +56,7 @@ mapping pressure on v73.
 LD_LIBRARY_PATH=/data/local/tmp/qwen-npu/lib:/vendor/lib64
 ADSP_LIBRARY_PATH=/data/local/tmp/qwen-npu/lib
 GGML_HEXAGON_FA_SELECT=1
-GGML_HEXAGON_OPPOLL=1 GGML_HEXAGON_OPQUEUE=32
+GGML_HEXAGON_OPPOLL=0 GGML_HEXAGON_OPQUEUE=32  # 0 = no 100% spinner on cpu7/X4
 GGML_HEXAGON_POWER_MODE=burst
 # GGML_HEXAGON_MM_SELECT must stay UNSET so HMX stays enabled
 llama-server ... --device HTP0 -ngl 99 -t 4 -fa on -c 8192 -b 256 -ub 256 -np 1 --jinja
@@ -104,11 +104,15 @@ Requirements / findings:
   derived from it, so `scripts/start-npu.sh` / `start-ui.sh` work from any path.
 - Measured as non-root (Qwen3-1.7B-Q4_0, HMX): **217-228 t/s prefill,
   39-42 t/s decode**, HTP0 only — same as root.
-- CPU while generating: with `GGML_HEXAGON_OPPOLL=1` (default) ~100 ticks/s
-  (one full core) because `dspqueue_read` is polled non-blockingly; with
-  `OPPOLL=0` it drops to ~10 ticks/s (~10% of one core) and decode is ~37 t/s.
-  The CPU work is polling/control/tokenization, **not tensor math** — the NPU
-  still does all matrix ops (a CPU could never sustain 200+ t/s prefill).
+- CPU while generating: with `GGML_HEXAGON_OPPOLL=1` `dspqueue_read` is polled
+  non-blockingly and burns ~100 ticks/s (one full core). The scheduler parks
+  that spinner on cpu7 — the Cortex-X4 prime on SM7675 — which is why the prime
+  core looked hammered. It is now **off by default** (~10 ticks/s, ~10% of one
+  core) at a cost of ~3 t/s decode (~37 t/s). `start-npu.sh` additionally pins
+  llama.cpp threads off the highest-capacity core via `taskset` (mask `0-6`
+  here; override with `NPU_CPU_MASK`). The CPU work is polling/control/
+  tokenization, **not tensor math** — the NPU still does all matrix ops (a CPU
+  could never sustain 200+ t/s prefill).
 - Without root there is no `/data/adb/service.d` boot hook; paste the two
   `nohup` start commands after each reboot, or use Termux:Boot.
 - `/sdcard/npu-models/` is created by both installers as a user-drop model
