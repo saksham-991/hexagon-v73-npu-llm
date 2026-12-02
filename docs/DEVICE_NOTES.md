@@ -1,4 +1,9 @@
-# Device engineering notes — Xiaomi Pad 7 (uke) / SM7675 / Hexagon v73
+# Device engineering notes — Qualcomm Hexagon v73+ (tested on Xiaomi Pad 7 / SM7675 / uke)
+
+Nothing below is Xiaomi-specific: the requirements are a public `libcdsprpc.so`,
+an unsigned cDSP PD shell, a compatible HTP kernel and ~2 GB free RAM. The
+bundled llama.cpp runtime includes HTP skels for v73/v75/v79/v81/v85, so the
+same install works on other Snapdragon devices with a v73-or-newer Hexagon.
 
 ## Hardware
 

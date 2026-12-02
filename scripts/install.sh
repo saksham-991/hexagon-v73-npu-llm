@@ -2,7 +2,7 @@
 # One-shot installer: NPU runtime + default Q4_0 model + web UI.
 # Run as root from the repo root, e.g. after `sudo su`:
 #   bash scripts/install.sh
-# Verified on Xiaomi Pad 7 (SM7675 / Hexagon v73).
+# Verified on Xiaomi Pad 7 (SM7675 / Hexagon v73); works on other v73+ Snapdragons.
 set -eu
 
 REPO="saksham-991/hexagon-v73-npu-llm"

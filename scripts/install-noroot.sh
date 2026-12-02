@@ -3,7 +3,7 @@
 # Run as the normal Termux user (do NOT use sudo/su):
 #   bash scripts/install-noroot.sh
 #
-# Verified on Xiaomi Pad 7 (SM7675 / Hexagon v73): non-root Termux (u0_aNNN)
+# Verified on Xiaomi Pad 7 (SM7675 / Hexagon v73); non-root Termux (u0_aNNN)
 # loads libcdsprpc.so (a public vendor library) and reaches the unsigned cDSP
 # protection domain directly. No su, no Magisk, no /data/local/tmp exec needed.
 set -eu
