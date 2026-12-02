@@ -361,6 +361,37 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
         self.wfile.flush()
 
+    def _split_think(self, chunk):
+        """Route literal <think>...</think> blocks out of content into reasoning.
+
+        Some models (e.g. VibeThinker) emit reasoning as raw <think> text inside
+        `content` instead of llama.cpp's `reasoning_content` field. Markers can
+        be split across SSE deltas, so a partial tag is held in _think_buf.
+        """
+        THINK, END = "<think>", "</think>"
+        buf = self._think_buf + chunk
+        self._think_buf = ""
+        out = []
+        while buf:
+            marker = THINK if self._think_state == "content" else END
+            kind = "content" if marker == THINK else "reasoning"
+            i = buf.find(marker)
+            if i < 0:
+                # Hold a possible partial marker at the tail for the next chunk.
+                for k in range(min(len(marker) - 1, len(buf)), 0, -1):
+                    if buf.endswith(marker[:k]):
+                        self._think_buf = buf[-k:]
+                        buf = buf[:-k]
+                        break
+                if buf:
+                    out.append((kind, buf))
+                break
+            if i:
+                out.append((kind, buf[:i]))
+            buf = buf[i + len(marker):]
+            self._think_state = "think" if marker == THINK else "content"
+        return out
+
     def chat(self, body):
         messages = [{"role": m["role"], "content": m["content"]} for m in body.get("messages", [])]
         if not messages:
@@ -469,7 +500,11 @@ class Handler(BaseHTTPRequestHandler):
                     self._sse({"type": "reasoning", "text": rc})
                 c = d.get("content")
                 if c:
-                    self._sse({"type": "content", "text": c})
+                    for kind, text in self._split_think(c):
+                        self._sse({"type": kind, "text": text})
+        if self._think_buf:
+            kind = "reasoning" if self._think_state == "think" else "content"
+            self._sse({"type": kind, "text": self._think_buf})
         self._sse({"type": "done"})
 
 
