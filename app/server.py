@@ -439,34 +439,10 @@ class Handler(BaseHTTPRequestHandler):
             "repeat_penalty": 1.12,
             "chat_template_kwargs": {"enable_thinking": think},
         }
-        # When thinking is enabled, use a non-streaming call so reasoning is
-        # reliably returned (streaming drops it on this build). Use greedy
-        # decoding (temp 0) so the model deterministically emits <think>.
-        if think:
-            payload["stream"] = False
-            payload["temperature"] = 0
-            payload["top_p"] = 1.0
-            payload.pop("repeat_penalty", None)
-            try:
-                r = llama_json("/v1/chat/completions", payload)
-            except Exception as e:
-                self._sse({"type": "error", "error": str(e)})
-                self._sse({"type": "done"})
-                return
-            m = (r.get("choices") or [{}])[0].get("message") or {}
-            rc = m.get("reasoning_content")
-            if rc:
-                self._sse({"type": "reasoning", "text": rc})
-            c = m.get("content")
-            if c:
-                # strip any inline <think> tags just in case
-                import re as _re
-                c = _re.sub(r"<think>.*?</think>", "", c, flags=_re.S).strip()
-                if c:
-                    self._sse({"type": "content", "text": c})
-            self._sse({"type": "done"})
-            return
-
+        # Stream reasoning and answer together. Older npu-b1 builds dropped
+        # reasoning_content in streaming mode, which is why this used to do a
+        # non-streaming call; b12905+ streams it correctly, so the UI can show
+        # reasoning live from the first token instead of after the answer.
         req = urllib.request.Request(
             LLAMA + "/v1/chat/completions",
             data=json.dumps(payload).encode(),
