@@ -1,6 +1,6 @@
 # NPU LLM — local AI on the Hexagon NPU (v73)
 
-Local chat stack for **Xiaomi Pad 7 / Snapdragon 7+ Gen 3 (SM7675), Hexagon v73**.
+Local chat stack tested **Xiaomi Pad 7 / Snapdragon 7+ Gen 3 (SM7675), Hexagon v73**.
 Inference runs **on the NPU only** (`--device HTP0 -ngl 99`) — no CPU or Adreno/GPU
 tensor offload. Real **HMX** tensor cores are enabled (not the slow HVX fallback).
 
