@@ -27,8 +27,8 @@ import sys
 
 import numpy as np
 import torch
-from transformers import (AutoModelForCausalLM, AutoTokenizer, Qwen2Config,
-                          Qwen2ForCausalLM, Qwen2MoeConfig, Qwen2MoeForCausalLM)
+from safetensors.torch import save_file
+from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig
 
 
 def cluster_channels(gate, k, size, seed=42):
@@ -115,12 +115,11 @@ def main():
         "num_experts": K,
         "num_experts_per_tok": 1,
         "moe_intermediate_size": moe_inter,
-        "shared_expert_intermediate_size": 0,
+        "shared_expert_intermediate_size": 1,
         "decoder_sparse_step": 1,
         "mlp_only_layers": [],
     })
     cfg = Qwen2MoeConfig(**cfg_dict)
-    moe = Qwen2MoeForCausalLM(cfg)
     new_sd = {}
 
     # Everything except the MLPs is unchanged (attention, norms, embeddings).
@@ -146,16 +145,20 @@ def main():
             new_sd[ep + "down_proj.weight"] = down.index_select(1, ii).to(torch.float16)
             router[e] = gate.index_select(0, ii).mean(dim=0)
         new_sd[prefix + "gate.weight"] = router.to(torch.float16)
-        print(f"layer {i}: {K} experts, moe_inter={moe_inter}, router={tuple(router.shape)}")
-
-    missing, unexpected = moe.load_state_dict(new_sd, strict=False)
-    if missing:
-        print("WARNING missing keys:", list(missing)[:10])
-    if unexpected:
-        print("WARNING unexpected keys:", list(unexpected)[:10])
+        # Converter expects a shared expert; keep it a single dummy channel so
+        # it adds no meaningful params and never affects routing.
+        sp = prefix + "shared_expert."
+        new_sd[sp + "gate_proj.weight"] = torch.zeros((1, hidden), dtype=torch.float16)
+        new_sd[sp + "up_proj.weight"] = torch.zeros((1, hidden), dtype=torch.float16)
+        new_sd[sp + "down_proj.weight"] = torch.zeros((hidden, 1), dtype=torch.float16)
+        new_sd[prefix + "shared_expert_gate.weight"] = torch.zeros((1, hidden), dtype=torch.float16)
+        print(f"layer {i}: {K} experts, moe_inter={moe_inter}, router={tuple(router.shape)}",
+              flush=True)
 
     os.makedirs(args.out, exist_ok=True)
-    moe.save_pretrained(args.out, safe_serialization=True)
+    save_file(new_sd, os.path.join(args.out, "model.safetensors"))
+    with open(os.path.join(args.out, "config.json"), "w") as f:
+        json.dump(cfg_dict, f, indent=2)
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "conversion.json"), "w") as f:
         json.dump({"source": args.model, "experts": K, "moe_intermediate_size": moe_inter,
@@ -177,7 +180,6 @@ def main():
     for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size",
                 "shared_expert_intermediate_size", "decoder_sparse_step", "mlp_only_layers"):
         blob_cfg.pop(key, None)
-    bconfig = Qwen2Config(**blob_cfg)
     assigns = {}
     for i in range(layers):
         gate = sd[f"model.layers.{i}.mlp.gate_proj.weight"]
@@ -191,12 +193,11 @@ def main():
             bsd[p + "gate_proj.weight"] = sd[p + "gate_proj.weight"].index_select(0, ii).to(torch.float16)
             bsd[p + "up_proj.weight"] = sd[p + "up_proj.weight"].index_select(0, ii).to(torch.float16)
             bsd[p + "down_proj.weight"] = sd[p + "down_proj.weight"].index_select(1, ii).to(torch.float16)
-        blob = Qwen2ForCausalLM(bconfig)
-        missing, unexpected = blob.load_state_dict(bsd, strict=False)
-        if missing or unexpected:
-            print(f"WARNING blob {e}: missing={len(missing)} unexpected={len(unexpected)}")
         path = os.path.join(blob_dir, f"vt-expert-{e:02d}")
-        blob.save_pretrained(path, safe_serialization=True)
+        os.makedirs(path, exist_ok=True)
+        save_file(bsd, os.path.join(path, "model.safetensors"))
+        with open(os.path.join(path, "config.json"), "w") as f:
+            json.dump(blob_cfg, f, indent=2)
         tok.save_pretrained(path)
         print("Saved blob", path, flush=True)
         if args.gguf_convert and args.quantize_bin:
