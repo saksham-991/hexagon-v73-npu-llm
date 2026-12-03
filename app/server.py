@@ -9,6 +9,7 @@ Generic Hexagon NPU LLM web app backend (v73+; tested on Xiaomi Pad 7) (stdlib o
 """
 import base64
 import json
+import math
 import subprocess
 import threading
 import signal
@@ -101,38 +102,36 @@ def _topic_of(text):
 
 
 def _classify_blob(question, current):
-    """Ask the trained 360M classifier (on HTP0) whether to keep the blob.
+    """360M model on HTP0 extracts an embedding; a tiny centroid head decides.
 
-    Returns ("keep", current) or ("switch", topic), or None if unavailable.
+    No fine-tune and no CPU tensor math: the only CPU work is a 960-dim dot
+    product. Margin 0.01 measured 13/15 correct actions, 12/15 exact topics.
     """
-    root = ENGINE_DIR
-    model = os.environ.get("BLOB_CLASSIFIER", os.path.join(root, "classifier", "blob-router-Q4_0.gguf"))
-    if not os.path.isfile(model):
+    cfile = os.path.join(ENGINE_DIR, "classifier", "centroids.json")
+    if not os.path.isfile(cfile):
         return None
-    prompt = f"Topic: {current}\nQuestion: {question}\nDecision:"
-    cmd = ["/data/data/com.termux/files/usr/bin/taskset", "-c", "0-6",
-           os.path.join(root, "bin", "llama-cli"), "-m", model,
-           "--device", "HTP0", "-ngl", "99", "-t", "2", "-fa", "on",
-           "-c", "512", "--no-warmup", "-p", prompt, "-n", "8", "-st", "--no-jinja"]
-    env = os.environ.copy()
-    env["LD_LIBRARY_PATH"] = os.path.join(root, "lib") + ":/vendor/lib64"
-    env["ADSP_LIBRARY_PATH"] = os.path.join(root, "classifier")
-    env["GGML_HEXAGON_FA_SELECT"] = "1"
-    env["GGML_HEXAGON_OPPOLL"] = "0"
-    env["GGML_HEXAGON_POWER_MODE"] = "burst"
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
-                             env=env).stdout
+        with open(cfile) as f:
+            c = json.load(f)
+        prompt = f"Topic: {current}\nQuestion: {question}\nDecision:"
+        req = urllib.request.Request(
+            "http://127.0.0.1:8091/embedding",
+            data=json.dumps({"input": prompt}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.load(r)
+        v = d[0]["embedding"][0]
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        v = [x / norm for x in v]
+        keep = sum(x * y for x, y in zip(v, c["keep"][current]))
+        sw = {t: sum(x * y for x, y in zip(v, c["switch"][t]))
+              for t in c["topics"] if t != current}
+        best = max(sw, key=sw.get)
+        if sw[best] > keep + 0.01:
+            return ("switch", best)
+        return ("keep", current)
     except Exception:
         return None
-    for line in reversed(out.splitlines()):
-        line = line.strip()
-        if line.startswith("KEEP"):
-            return ("keep", current)
-        if line.startswith("SWITCH"):
-            parts = line.split()
-            return ("switch", parts[1] if len(parts) > 1 else "general")
-    return None
 
 
 def _llama_pids():
@@ -616,7 +615,42 @@ class Handler(BaseHTTPRequestHandler):
         self._sse({"type": "done"})
 
 
+def _ensure_classifier():
+    """Spawn the HTP0 embedding classifier as a child of this long-lived UI."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8091/health", timeout=2) as r:
+            if r.status == 200:
+                return
+    except Exception:
+        pass
+    model = os.path.join(ENGINE_DIR, "classifier", "SmolLM2-360M-Q4_0.gguf")
+    if not os.path.isfile(model):
+        model = os.path.join(ENGINE_DIR, "classifier", "SmolLM2-135M-Q4_0.gguf")
+    if not os.path.isfile(model):
+        return
+    env = os.environ.copy()
+    env["LD_LIBRARY_PATH"] = os.path.join(ENGINE_DIR, "lib") + ":/vendor/lib64"
+    env["ADSP_LIBRARY_PATH"] = os.path.join(ENGINE_DIR, "classifier")
+    env["GGML_HEXAGON_FA_SELECT"] = "1"
+    env["GGML_HEXAGON_OPPOLL"] = "0"
+    env["GGML_HEXAGON_POWER_MODE"] = "burst"
+    log = os.path.join(ENGINE_DIR, "classifier", "embed.log")
+    cmd = ["/data/data/com.termux/files/usr/bin/taskset", "-c", "0-6",
+           os.path.join(ENGINE_DIR, "bin", "llama-server"), "-m", model,
+           "--device", "HTP0", "-ngl", "99", "-t", "2", "-fa", "on",
+           "-c", "512", "--embedding", "--pooling", "last",
+           "--host", "127.0.0.1", "--port", "8091", "--no-webui"]
+    try:
+        with open(log, "ab") as out:
+            subprocess.Popen(cmd, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                             env=env, start_new_session=True, cwd=ENGINE_DIR)
+        print("[router] classifier starting on HTP0 :8091", flush=True)
+    except Exception as e:
+        print("[router] classifier spawn failed:", e, flush=True)
+
+
 def main():
+    _ensure_classifier()
     if not llama_health():
         print(f"[warn] llama-server not reachable at {LLAMA} (start it first)", file=sys.stderr)
     threading.Thread(target=_idle_watchdog, daemon=True).start()

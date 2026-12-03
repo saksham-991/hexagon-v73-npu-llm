@@ -58,6 +58,7 @@ cp -f "$ROOT_SRC/app/search.py" "$DIR/app/search.py"
 cp -f "$ROOT_SRC/app/static/"* "$DIR/app/static/"
 cp -f "$ROOT_SRC/scripts/start-npu.sh" "$DIR/scripts/start-npu.sh"
 cp -f "$ROOT_SRC/scripts/start-ui.sh" "$DIR/scripts/start-ui.sh"
+cp -f "$ROOT_SRC/scripts/start-classifier.sh" "$DIR/scripts/start-classifier.sh"
 cp -f "$ROOT_SRC/scripts/ask.sh" "$DIR/scripts/ask.sh"
 cp -f "$ROOT_SRC/scripts/add-lfm3.sh" "$DIR/scripts/add-lfm3.sh"
 chmod 755 "$DIR/scripts/"*.sh

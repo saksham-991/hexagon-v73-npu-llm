@@ -20,15 +20,63 @@ import copy
 import json
 import os
 
+import numpy as np
 import torch
 from transformers import (AutoModelForCausalLM, AutoTokenizer, Qwen2Config,
                           Qwen2ForCausalLM, Qwen2MoeConfig, Qwen2MoeForCausalLM)
+
+
+def cluster_channels(gate, k, size, seed=42):
+    """Group FFN channels by gate-weight similarity, then balance to `size`.
+
+    Contiguous slices are disjoint but arbitrary; clustered channels are
+    functionally concentrated (similar input directions), so an expert is
+    actually specialised rather than a diluted random slice.
+    """
+    rng = np.random.default_rng(seed)
+    x = gate.float().numpy()
+    norm = np.linalg.norm(x, axis=1, keepdims=True)
+    x = x / np.maximum(norm, 1e-9)  # cosine clustering
+    n = x.shape[0]
+    centers = x[rng.choice(n, k, replace=False)].copy()
+    for _ in range(8):
+        sim = x @ centers.T
+        labels = np.argmax(sim, axis=1)
+        new = np.stack([x[labels == i].mean(axis=0) if np.any(labels == i)
+                        else centers[i] for i in range(k)])
+        new /= np.maximum(np.linalg.norm(new, axis=1, keepdims=True), 1e-9)
+        if np.allclose(new, centers, atol=1e-6):
+            centers = new
+            break
+        centers = new
+    sim = x @ centers.T
+    labels = np.argmax(sim, axis=1)
+
+    # Balanced assignment: keep channels of the same cluster together.
+    groups = [list(np.where(labels == i)[0]) for i in range(k)]
+    for g in groups:
+        rng.shuffle(g)
+    chosen = [[] for _ in range(k)]
+    leftovers = []
+    for i, g in enumerate(groups):
+        chosen[i] = g[:size]
+        leftovers.extend(g[size:])
+    for ch in leftovers:
+        for i in sorted(range(k), key=lambda j: len(chosen[j])):
+            if len(chosen[i]) < size:
+                chosen[i].append(ch)
+                break
+    for i in range(k):
+        assert len(chosen[i]) == size, (i, len(chosen[i]), size)
+        chosen[i] = sorted(chosen[i])
+    return np.array(chosen, dtype=np.int64)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="WeiboAI/VibeThinker-3B")
     ap.add_argument("--experts", type=int, default=16)
+    ap.add_argument("--assign", choices=("cluster", "contiguous"), default="cluster")
     ap.add_argument("--out", default="out/vibe-moe")
     args = ap.parse_args()
 
@@ -72,13 +120,17 @@ def main():
         up = sd[prefix + "up_proj.weight"].float()
         down = sd[prefix + "down_proj.weight"].float()
         router = torch.zeros((K, hidden), dtype=torch.float32)
+        if args.assign == "cluster":
+            assign = cluster_channels(gate, K, moe_inter)
+        else:
+            assign = np.arange(inter).reshape(K, moe_inter)
         for e in range(K):
-            s, t = e * moe_inter, (e + 1) * moe_inter
+            ii = torch.as_tensor(assign[e], dtype=torch.long)
             ep = prefix + f"experts.{e}."
-            new_sd[ep + "gate_proj.weight"] = gate[s:t].to(torch.float16)
-            new_sd[ep + "up_proj.weight"] = up[s:t].to(torch.float16)
-            new_sd[ep + "down_proj.weight"] = down[:, s:t].to(torch.float16)
-            router[e] = gate[s:t].mean(dim=0)
+            new_sd[ep + "gate_proj.weight"] = gate.index_select(0, ii).to(torch.float16)
+            new_sd[ep + "up_proj.weight"] = up.index_select(0, ii).to(torch.float16)
+            new_sd[ep + "down_proj.weight"] = down.index_select(1, ii).to(torch.float16)
+            router[e] = gate.index_select(0, ii).mean(dim=0)
         new_sd[prefix + "gate.weight"] = router.to(torch.float16)
         print(f"layer {i}: {K} experts, moe_inter={moe_inter}, router={tuple(router.shape)}")
 
@@ -93,7 +145,8 @@ def main():
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "conversion.json"), "w") as f:
         json.dump({"source": args.model, "experts": K, "moe_intermediate_size": moe_inter,
-                   "active_params_estimate": None, "router": "gate-mean (training-free)"}, f, indent=2)
+                   "active_params_estimate": None, "router": "gate-mean (training-free)",
+                   "assignment": args.assign}, f, indent=2)
     print("Saved MoE checkpoint to", args.out)
 
     # Per-expert blobs: shared attention/embedding + exactly one FFN slice.
@@ -111,14 +164,19 @@ def main():
                 "shared_expert_intermediate_size", "decoder_sparse_step", "mlp_only_layers"):
         blob_cfg.pop(key, None)
     bconfig = Qwen2Config(**blob_cfg)
+    assigns = {}
+    for i in range(layers):
+        gate = sd[f"model.layers.{i}.mlp.gate_proj.weight"]
+        assigns[i] = (cluster_channels(gate, K, moe_inter) if args.assign == "cluster"
+                      else np.arange(inter).reshape(K, moe_inter))
     for e in range(K):
         bsd = {n: t for n, t in sd.items() if ".mlp." not in n}
-        s, t = e * moe_inter, (e + 1) * moe_inter
         for i in range(layers):
             p = f"model.layers.{i}.mlp."
-            bsd[p + "gate_proj.weight"] = sd[p + "gate_proj.weight"][s:t].to(torch.float16)
-            bsd[p + "up_proj.weight"] = sd[p + "up_proj.weight"][s:t].to(torch.float16)
-            bsd[p + "down_proj.weight"] = sd[p + "down_proj.weight"][:, s:t].to(torch.float16)
+            ii = torch.as_tensor(assigns[i][e], dtype=torch.long)
+            bsd[p + "gate_proj.weight"] = sd[p + "gate_proj.weight"].index_select(0, ii).to(torch.float16)
+            bsd[p + "up_proj.weight"] = sd[p + "up_proj.weight"].index_select(0, ii).to(torch.float16)
+            bsd[p + "down_proj.weight"] = sd[p + "down_proj.weight"].index_select(1, ii).to(torch.float16)
         blob = Qwen2ForCausalLM(bconfig)
         missing, unexpected = blob.load_state_dict(bsd, strict=False)
         if missing or unexpected:
