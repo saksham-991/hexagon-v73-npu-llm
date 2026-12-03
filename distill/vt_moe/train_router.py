@@ -38,7 +38,7 @@ def collate(batch, pad):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="HuggingFaceTB/SmolLM2-135M-Instruct")
+    ap.add_argument("--model", default="HuggingFaceTB/SmolLM2-360M-Instruct")
     ap.add_argument("--data", default="out/router-train.jsonl")
     ap.add_argument("--out", default="out/blob-router")
     ap.add_argument("--epochs", type=int, default=2)
