@@ -20,7 +20,7 @@ MODEL="$D/classifier/SmolLM2-360M-Q4_0.gguf"
 [ -f "$MODEL" ] || MODEL="$D/classifier/SmolLM2-135M-Q4_0.gguf"
 [ -f "$MODEL" ] || exit 0
 
-setsid /data/data/com.termux/files/usr/bin/taskset -c 0-6 \
+setsid /data/data/com.termux/files/usr/bin/taskset -c 0-7 \
   "$D/bin/llama-server" \
   -m "$MODEL" --device HTP0 -ngl 99 -t 2 -fa on \
   -c 512 --embedding --pooling last \

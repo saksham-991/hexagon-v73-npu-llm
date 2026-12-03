@@ -16,12 +16,10 @@ MODEL="${MODEL:-$DIR/models/Qwen3-1.7B-Q4_0.gguf}"
 # Same affinity guard as start-npu.sh: exclude the highest-capacity core.
 NPU_CPU_MASK="${NPU_CPU_MASK:-}"
 if [ -z "$NPU_CPU_MASK" ]; then
-  best=-1; prime=""
   for c in /sys/devices/system/cpu/cpu[0-9]*; do
-    cap=$(cat "$c/cpu_capacity" 2>/dev/null || echo 0); n=${c##*/cpu}
-    if [ "${cap:-0}" -gt "$best" ]; then best=${cap:-0}; prime=$n; fi
+    n=${c##*/cpu}
+    NPU_CPU_MASK="${NPU_CPU_MASK:+$NPU_CPU_MASK,}$n"
   done
-  [ -n "$prime" ] && NPU_CPU_MASK="0-$((prime-1))"
 fi
 TASKSET=/data/data/com.termux/files/usr/bin/taskset
 [ -x "$TASKSET" ] || TASKSET=$(command -v taskset 2>/dev/null || true)

@@ -45,26 +45,16 @@ if command -v curl >/dev/null 2>&1 && \
   exit 0
 fi
 
-# Belt and braces: keep every llama.cpp thread (control, tokenizer, FastRPC)
-# off the highest-capacity core, which is cpu7 / Cortex-X4 on this device.
-# All tensor math is on HTP0, so this does not touch inference speed.
-# Override with NPU_CPU_MASK="0-6" (or any taskset list) if you want your own.
+# All CPUs are available to llama.cpp (including cpu7 / Cortex-X4). The old
+# 100% pegging was caused by GGML_HEXAGON_OPPOLL=1 busy-polling the DSP queue,
+# not by these control threads; OPPOLL is off by default so cpu7 stays free
+# for normal scheduler use. Set NPU_CPU_MASK to restrict if you ever want to.
 NPU_CPU_MASK="${NPU_CPU_MASK:-}"
 if [ -z "$NPU_CPU_MASK" ]; then
-  best=-1
-  prime=""
   for c in /sys/devices/system/cpu/cpu[0-9]*; do
-    cap=$(cat "$c/cpu_capacity" 2>/dev/null || echo 0)
     n=${c##*/cpu}
-    if [ "${cap:-0}" -gt "$best" ]; then best=${cap:-0}; prime=$n; fi
+    NPU_CPU_MASK="${NPU_CPU_MASK:+$NPU_CPU_MASK,}$n"
   done
-  if [ -n "$prime" ]; then
-    for c in /sys/devices/system/cpu/cpu[0-9]*; do
-      n=${c##*/cpu}
-      [ "$n" = "$prime" ] && continue
-      NPU_CPU_MASK="${NPU_CPU_MASK:+$NPU_CPU_MASK,}$n"
-    done
-  fi
 fi
 TASKSET=/data/data/com.termux/files/usr/bin/taskset
 [ -x "$TASKSET" ] || TASKSET=$(command -v taskset 2>/dev/null || true)
