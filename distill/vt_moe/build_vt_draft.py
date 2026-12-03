@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Build a same-tokenizer draft model by truncating VibeThinker-3B layers.
+"""Build a same-tokenizer speculative draft by truncating VibeThinker-3B.
 
-Speculative decoding requires the draft to use the exact target tokenizer.
-Taking the first N layers of VibeThinker itself guarantees that and gives a
-draft whose distribution is close to the target (high acceptance).
+Only the first N layers are written, so the GGUF converter sees a consistent
+config and checkpoint. Using VibeThinker's own weights guarantees the draft
+uses the exact target tokenizer (required for speculative decoding).
 """
 import argparse
+import gc
+import json
 import os
-import shutil
 
 import torch
+from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
@@ -21,24 +23,27 @@ def main():
     a = ap.parse_args()
 
     model = AutoModelForCausalLM.from_pretrained(
-        a.model, torch_dtype=torch.float16, low_cpu_mem_usage=True)
+        a.model, dtype=torch.float16, low_cpu_mem_usage=True)
     tok = AutoTokenizer.from_pretrained(a.model)
-    cfg = model.config
-    total = cfg.num_hidden_layers
+    cfg = model.config.to_dict()
+    total = cfg["num_hidden_layers"]
     assert 0 < a.layers < total
-    cfg.num_hidden_layers = a.layers
+    cfg["num_hidden_layers"] = a.layers
 
-    keep = []
+    new_sd = {}
     for k, v in model.state_dict().items():
         if k.startswith("model.layers."):
             idx = int(k.split(".")[2])
             if idx >= a.layers:
                 continue
-        keep.append((k, v))
-    new_sd = dict(keep)
-    model.load_state_dict(new_sd, strict=False)
+        new_sd[k] = v.to(torch.float16)
+    del model
+    gc.collect()
+
     os.makedirs(a.out, exist_ok=True)
-    model.save_pretrained(a.out, safe_serialization=True)
+    save_file(new_sd, os.path.join(a.out, "model.safetensors"))
+    with open(os.path.join(a.out, "config.json"), "w") as f:
+        json.dump(cfg, f, indent=2)
     tok.save_pretrained(a.out)
     print(f"saved draft with {a.layers}/{total} layers to {a.out}")
 
