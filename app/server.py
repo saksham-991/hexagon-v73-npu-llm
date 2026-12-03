@@ -635,7 +635,7 @@ def _ensure_classifier():
     env["GGML_HEXAGON_OPPOLL"] = "0"
     env["GGML_HEXAGON_POWER_MODE"] = "burst"
     log = os.path.join(ENGINE_DIR, "classifier", "embed.log")
-    cmd = ["/data/data/com.termux/files/usr/bin/taskset", "-c", "0-6",
+    cmd = ["/data/data/com.termux/files/usr/bin/taskset", "-c", "0-7",
            os.path.join(ENGINE_DIR, "bin", "llama-server"), "-m", model,
            "--device", "HTP0", "-ngl", "99", "-t", "2", "-fa", "on",
            "-c", "512", "--embedding", "--pooling", "last",
