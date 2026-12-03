@@ -15,11 +15,12 @@ export ADSP_LIBRARY_PATH="$DIR/lib"
 # decode ~32 -> ~40 t/s). No root needed: libcdsprpc.so is a public vendor lib
 # and the unsigned cDSP PD is accessible from an untrusted_app.
 export GGML_HEXAGON_FA_SELECT="${GGML_HEXAGON_FA_SELECT:-1}"
-# Busy-polling the DSP queue removes the per-batch wait on decode, but it pins
-# one Linux core at 100%. On 8-core Snapdragons the scheduler puts that spinner
-# on cpu7 - the Cortex-X4 prime core. OFF by default: tensor math is still 100%
-# on HTP0, and this costs only ~3 t/s decode. Override with =1 if you want it.
-export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-0}"
+# Busy-polling the DSP queue removes the per-batch wait on decode (~3 t/s) but
+# pegs one Linux core at 100%. Keep it ON, and pin llama.cpp to the lowest-
+# capacity cluster below so that spinner sits on an A520 little core (cpu0-2),
+# never on the Cortex-X4 prime. Tensor math stays 100% on HTP0.
+# Override with =0 if you prefer no pegged core at all.
+export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-1}"
 export GGML_HEXAGON_OPQUEUE="${GGML_HEXAGON_OPQUEUE:-32}"
 export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
 
@@ -45,22 +46,29 @@ if command -v curl >/dev/null 2>&1 && \
   exit 0
 fi
 
-# All CPUs are available to llama.cpp (including cpu7 / Cortex-X4). The old
-# 100% pegging was caused by GGML_HEXAGON_OPPOLL=1 busy-polling the DSP queue,
-# not by these control threads; OPPOLL is off by default so cpu7 stays free
-# for normal scheduler use. Set NPU_CPU_MASK to restrict if you ever want to.
+# Keep the OPPOLL busy-spinner on ONE little A520 core (the lowest-capacity
+# core, cpu0 here), so it never touches the Cortex-X4 prime or the big cluster.
+# Tensor math is on HTP0; this mask only affects control/tokenizer/FastRPC.
+# Override with NPU_CPU_MASK="0-2" or any other taskset list if you want more.
 NPU_CPU_MASK="${NPU_CPU_MASK:-}"
 if [ -z "$NPU_CPU_MASK" ]; then
+  low=-1
+  little=""
   for c in /sys/devices/system/cpu/cpu[0-9]*; do
+    cap=$(cat "$c/cpu_capacity" 2>/dev/null || echo 0)
     n=${c##*/cpu}
-    NPU_CPU_MASK="${NPU_CPU_MASK:+$NPU_CPU_MASK,}$n"
+    if [ "$low" -lt 0 ] || [ "${cap:-0}" -lt "$low" ]; then
+      low=${cap:-0}
+      little=$n
+    fi
   done
+  [ -n "$little" ] && NPU_CPU_MASK="$little"
 fi
 TASKSET=/data/data/com.termux/files/usr/bin/taskset
 [ -x "$TASKSET" ] || TASKSET=$(command -v taskset 2>/dev/null || true)
 RUNNER=""
 if [ -n "$NPU_CPU_MASK" ] && [ -n "$TASKSET" ]; then
-  echo "CPU affinity: llama-server pinned to $NPU_CPU_MASK (prime core excluded)"
+  echo "CPU affinity: llama-server pinned to single A520 core $NPU_CPU_MASK (OPPOLL spinner stays there)"
   RUNNER="$TASKSET -c $NPU_CPU_MASK"
 fi
 
