@@ -23,7 +23,7 @@ def main():
     a = ap.parse_args()
 
     model = AutoModelForCausalLM.from_pretrained(
-        a.model, dtype=torch.float16, low_cpu_mem_usage=True)
+        a.model, torch_dtype=torch.float16, low_cpu_mem_usage=True)
     tok = AutoTokenizer.from_pretrained(a.model)
     cfg = model.config.to_dict()
     total = cfg["num_hidden_layers"]
