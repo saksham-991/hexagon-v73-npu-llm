@@ -343,6 +343,25 @@ function toast(text, err) {
   $("#toasts").appendChild(t);
   setTimeout(() => t.remove(), 4200);
 }
+function showBlobSuggest(ev) {
+  const p = document.createElement("div");
+  p.className = "blob-popup";
+  p.innerHTML = `<div class="bp-title">Topic changed</div>` +
+    `<div class="bp-text">Switch to expert blob ${ev.index} for <b>${esc(ev.topic)}</b>?` +
+    `<br><span class="bp-sub">currently: ${esc(ev.current || "none")}</span></div>` +
+    `<div class="bp-actions"><button class="bp-no">Keep current</button>` +
+    `<button class="bp-yes">Switch blob</button></div>`;
+  document.body.appendChild(p);
+  const done = (yes) => {
+    fetch("/api/blob/decision", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: ev.id, yes })
+    }).catch(() => {});
+    p.remove();
+  };
+  p.querySelector(".bp-no").onclick = () => done(false);
+  p.querySelector(".bp-yes").onclick = () => done(true);
+}
 function setCtx(used, ctx) {
   const pct = Math.min(100, Math.round(used / ctx * 100));
   ctxPct.textContent = pct + "%";
@@ -518,6 +537,8 @@ async function send() {
         chip.replaceWith(pre);
       };
       toast("Context compacted at 85%");
+    } else if (ev.type === "blob_suggest") {
+      showBlobSuggest(ev);
     } else if (ev.type === "blob") {
       if (ev.switched) {
         const chip = document.createElement("div");

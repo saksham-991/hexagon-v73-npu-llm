@@ -90,7 +90,7 @@ TOPIC_TO_BLOB = {"general": 0, "linux": 3, "coding": 5, "math": 7,
 
 
 def _topic_of(text):
-    """Lexical fallback only; the trained 135M router is used when available."""
+    """Lexical fallback only; the trained 360M router is used when available."""
     t = (text or "").lower()
     best, hits = "general", 0
     for topic, words in TOPIC_WORDS.items():
@@ -101,7 +101,7 @@ def _topic_of(text):
 
 
 def _classify_blob(question, current):
-    """Ask the trained 135M classifier (on HTP0) whether to keep the blob.
+    """Ask the trained 360M classifier (on HTP0) whether to keep the blob.
 
     Returns ("keep", current) or ("switch", topic), or None if unavailable.
     """
@@ -499,7 +499,7 @@ class Handler(BaseHTTPRequestHandler):
                 BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
                 self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
             elif blob_exists and decision[0] == "switch" and topic != BLOB_STATE["topic"]:
-                # The 135M classifier asked to switch: offer the popup.
+                # The 360M classifier asked to switch: offer the popup.
                 dec = {"id": time.time(), "value": None, "event": threading.Event()}
                 BLOB_DECISION[0] = dec
                 self._sse({"type": "blob_suggest", "id": dec["id"],

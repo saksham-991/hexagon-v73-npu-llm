@@ -1,6 +1,6 @@
 name: train-blob-router
 
-# Trains the 135M classifier that decides KEEP vs SWITCH <topic> for the
+# Trains the 360M classifier that decides KEEP vs SWITCH <topic> for the
 # VibeThinker expert-blob router. CPU only, no Kaggle, no GPU.
 on:
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
       - name: Build router dataset from repo seeds
         run: python3 distill/vt_moe/build_router_dataset.py
 
-      - name: LoRA-train the 135M router
+      - name: LoRA-train the 360M router
         run: python3 distill/vt_moe/train_router.py
 
       - name: Clone pinned llama.cpp
