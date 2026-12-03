@@ -21,7 +21,8 @@ import json
 import os
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig, Qwen2MoeForCausalLM
+from transformers import (AutoModelForCausalLM, AutoTokenizer, Qwen2Config,
+                          Qwen2ForCausalLM, Qwen2MoeConfig, Qwen2MoeForCausalLM)
 
 
 def main():
@@ -94,6 +95,38 @@ def main():
         json.dump({"source": args.model, "experts": K, "moe_intermediate_size": moe_inter,
                    "active_params_estimate": None, "router": "gate-mean (training-free)"}, f, indent=2)
     print("Saved MoE checkpoint to", args.out)
+
+    # Per-expert blobs: shared attention/embedding + exactly one FFN slice.
+    # Each is a normal dense Qwen2 model (~0.8B params => ~450 MB Q4_0), so a
+    # session-level router can keep one resident and swap only on topic change.
+    blob_dir = os.path.join(args.out, "blobs")
+    os.makedirs(blob_dir, exist_ok=True)
+    blob_cfg = copy.deepcopy(cfg_dict)
+    blob_cfg.update({
+        "architectures": ["Qwen2ForCausalLM"],
+        "model_type": "qwen2",
+        "intermediate_size": moe_inter,
+    })
+    for key in ("num_experts", "num_experts_per_tok", "moe_intermediate_size",
+                "shared_expert_intermediate_size", "decoder_sparse_step", "mlp_only_layers"):
+        blob_cfg.pop(key, None)
+    bconfig = Qwen2Config(**blob_cfg)
+    for e in range(K):
+        bsd = {n: t for n, t in sd.items() if ".mlp." not in n}
+        s, t = e * moe_inter, (e + 1) * moe_inter
+        for i in range(layers):
+            p = f"model.layers.{i}.mlp."
+            bsd[p + "gate_proj.weight"] = sd[p + "gate_proj.weight"][s:t].to(torch.float16)
+            bsd[p + "up_proj.weight"] = sd[p + "up_proj.weight"][s:t].to(torch.float16)
+            bsd[p + "down_proj.weight"] = sd[p + "down_proj.weight"][:, s:t].to(torch.float16)
+        blob = Qwen2ForCausalLM(bconfig)
+        missing, unexpected = blob.load_state_dict(bsd, strict=False)
+        if missing or unexpected:
+            print(f"WARNING blob {e}: missing={len(missing)} unexpected={len(unexpected)}")
+        path = os.path.join(blob_dir, f"vt-expert-{e:02d}")
+        blob.save_pretrained(path, safe_serialization=True)
+        tok.save_pretrained(path)
+        print("Saved blob", path)
 
 
 if __name__ == "__main__":

@@ -518,6 +518,13 @@ async function send() {
         chip.replaceWith(pre);
       };
       toast("Context compacted at 85%");
+    } else if (ev.type === "blob") {
+      if (ev.switched) {
+        const chip = document.createElement("div");
+        chip.className = "event-chip";
+        chip.innerHTML = `<div class="pill"><b>Expert blob ${ev.index}</b> · ${esc(ev.topic)} · loaded for this topic</div>`;
+        msgsEl.insertBefore(chip, thinkRow);
+      }
     } else if (ev.type === "error" || ev.type === "summary_error") {
       toast(ev.error || "error", true);
     }

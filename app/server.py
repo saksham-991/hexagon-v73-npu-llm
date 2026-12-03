@@ -65,6 +65,39 @@ IDLE_TIMEOUT = int(os.environ.get("IDLE_TIMEOUT", "90"))
 _SWITCHING = [False]
 ENGINE_DIR = os.path.dirname(MODELS_DIR)
 
+# Sticky, session-level expert routing. A topic is classified once; its blob
+# stays resident across follow-up questions ("what about other commands?")
+# until the topic actually changes. A 150-200M learned classifier can replace
+# _topic_of later; the sticky state machine stays the same.
+BLOB_STATE = {"index": None, "topic": None, "ts": 0.0}
+BLOB_ROUTING = os.environ.get("BLOB_ROUTING", "1") == "1"
+TOPIC_WORDS = {
+    "linux": ("linux", "bash", "shell", "command", "sudo", "systemd", "kernel",
+              "ubuntu", "debian", "termux", "cron", "grep", "filesystem", "disk"),
+    "coding": ("code", "python", "javascript", "java", "function", "bug", "error",
+               "api", "script", "compile", "git", "program", "class", "loop"),
+    "math": ("math", "calculate", "equation", "algebra", "integral", "probability",
+             "matrix", "theorem", "solve", "number"),
+    "physics": ("physics", "quantum", "relativity", "thermodynamic", "force",
+                "energy", "electron", "wave", "entropy"),
+    "android": ("android", "qualcomm", "npu", "hexagon", "snapdragon", "termux",
+                "gpu", "adreno", "llama", "gguf", "model", "inference"),
+    "cooking": ("cake", "recipe", "cook", "bake", "food", "ingredient", "oven"),
+}
+TOPIC_TO_BLOB = {"general": 0, "linux": 3, "coding": 5, "math": 7,
+                 "physics": 9, "android": 11, "cooking": 13}
+
+
+def _topic_of(text):
+    """Return (topic, keyword_hits). Zero hits means 'no strong topic'."""
+    t = (text or "").lower()
+    best, hits = "general", 0
+    for topic, words in TOPIC_WORDS.items():
+        n = sum(1 for w in words if w in t)
+        if n > hits:
+            best, hits = topic, n
+    return best, hits
+
 
 def _llama_pids():
     # pgrep -x is unreliable for binaries started as ./bin/llama-server (it
@@ -408,6 +441,19 @@ class Handler(BaseHTTPRequestHandler):
         self._headers_sse()
 
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        if BLOB_ROUTING:
+            topic, hits = _topic_of(last_user)
+            if hits > 0 and topic != BLOB_STATE["topic"]:
+                idx = TOPIC_TO_BLOB.get(topic, 0)
+                name = "vt-expert-%02d-Q4_0.gguf" % idx
+                if os.path.isfile(os.path.join(MODELS_DIR, name)):
+                    res = _select_model(name)
+                    BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
+                    self._sse({"type": "blob", "index": idx, "topic": topic,
+                               "switched": bool(res.get("ok"))})
+            else:
+                # Follow-up in the same topic: keep the resident blob, no reload.
+                BLOB_STATE["ts"] = time.time()
         if use_search or re.match(r"(?i)^\s*search\b", last_user):
             q = re.sub(r"(?i)^\s*search[:\s]*", "", last_user).strip() or last_user
             search_started = time.time()
