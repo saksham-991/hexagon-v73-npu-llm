@@ -155,6 +155,9 @@ def main():
         print(f"layer {i}: {K} experts, moe_inter={moe_inter}, router={tuple(router.shape)}",
               flush=True)
 
+    # Tied embeddings share storage; safetensors needs independent tensors.
+    if "lm_head.weight" in new_sd and "model.embed_tokens.weight" in new_sd:
+        new_sd["lm_head.weight"] = new_sd["lm_head.weight"].clone()
     os.makedirs(args.out, exist_ok=True)
     save_file(new_sd, os.path.join(args.out, "model.safetensors"))
     with open(os.path.join(args.out, "config.json"), "w") as f:
@@ -193,6 +196,8 @@ def main():
             bsd[p + "gate_proj.weight"] = sd[p + "gate_proj.weight"].index_select(0, ii).to(torch.float16)
             bsd[p + "up_proj.weight"] = sd[p + "up_proj.weight"].index_select(0, ii).to(torch.float16)
             bsd[p + "down_proj.weight"] = sd[p + "down_proj.weight"].index_select(1, ii).to(torch.float16)
+        if "lm_head.weight" in bsd and "model.embed_tokens.weight" in bsd:
+            bsd["lm_head.weight"] = bsd["lm_head.weight"].clone()
         path = os.path.join(blob_dir, f"vt-expert-{e:02d}")
         os.makedirs(path, exist_ok=True)
         save_file(bsd, os.path.join(path, "model.safetensors"))

@@ -39,6 +39,8 @@ def main():
         new_sd[k] = v.to(torch.float16)
     del model
     gc.collect()
+    if "lm_head.weight" in new_sd and "model.embed_tokens.weight" in new_sd:
+        new_sd["lm_head.weight"] = new_sd["lm_head.weight"].clone()
 
     os.makedirs(a.out, exist_ok=True)
     save_file(new_sd, os.path.join(a.out, "model.safetensors"))
