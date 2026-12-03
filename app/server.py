@@ -70,6 +70,7 @@ ENGINE_DIR = os.path.dirname(MODELS_DIR)
 # until the topic actually changes. A 150-200M learned classifier can replace
 # _topic_of later; the sticky state machine stays the same.
 BLOB_STATE = {"index": None, "topic": None, "ts": 0.0}
+BLOB_DECISION = [None]
 BLOB_ROUTING = os.environ.get("BLOB_ROUTING", "1") == "1"
 TOPIC_WORDS = {
     "linux": ("linux", "bash", "shell", "command", "sudo", "systemd", "kernel",
@@ -89,7 +90,7 @@ TOPIC_TO_BLOB = {"general": 0, "linux": 3, "coding": 5, "math": 7,
 
 
 def _topic_of(text):
-    """Return (topic, keyword_hits). Zero hits means 'no strong topic'."""
+    """Lexical fallback only; the trained 135M router is used when available."""
     t = (text or "").lower()
     best, hits = "general", 0
     for topic, words in TOPIC_WORDS.items():
@@ -97,6 +98,41 @@ def _topic_of(text):
         if n > hits:
             best, hits = topic, n
     return best, hits
+
+
+def _classify_blob(question, current):
+    """Ask the trained 135M classifier (on HTP0) whether to keep the blob.
+
+    Returns ("keep", current) or ("switch", topic), or None if unavailable.
+    """
+    root = ENGINE_DIR
+    model = os.environ.get("BLOB_CLASSIFIER", os.path.join(root, "classifier", "blob-router-Q4_0.gguf"))
+    if not os.path.isfile(model):
+        return None
+    prompt = f"Topic: {current}\nQuestion: {question}\nDecision:"
+    cmd = ["/data/data/com.termux/files/usr/bin/taskset", "-c", "0-6",
+           os.path.join(root, "bin", "llama-cli"), "-m", model,
+           "--device", "HTP0", "-ngl", "99", "-t", "2", "-fa", "on",
+           "-c", "512", "--no-warmup", "-p", prompt, "-n", "8", "-st", "--no-jinja"]
+    env = os.environ.copy()
+    env["LD_LIBRARY_PATH"] = os.path.join(root, "lib") + ":/vendor/lib64"
+    env["ADSP_LIBRARY_PATH"] = os.path.join(root, "classifier")
+    env["GGML_HEXAGON_FA_SELECT"] = "1"
+    env["GGML_HEXAGON_OPPOLL"] = "0"
+    env["GGML_HEXAGON_POWER_MODE"] = "burst"
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
+                             env=env).stdout
+    except Exception:
+        return None
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("KEEP"):
+            return ("keep", current)
+        if line.startswith("SWITCH"):
+            parts = line.split()
+            return ("switch", parts[1] if len(parts) > 1 else "general")
+    return None
 
 
 def _llama_pids():
@@ -352,6 +388,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"error": "bad json"}))
         if self.path != "/api/engine/stop":
             LAST_ACTIVITY[0] = time.time()
+        if self.path == "/api/blob/decision":
+            dec = BLOB_DECISION[0]
+            if dec and abs(float(body.get("id", 0)) - dec["id"]) < 1e-6:
+                dec["value"] = bool(body.get("yes", False))
+                dec["event"].set()
+            return self._send(200, json.dumps({"ok": True}))
         if self.path == "/api/engine/start":
             LAST_ACTIVITY[0] = time.time()
             return self._send(200, json.dumps(engine_start()))
@@ -442,17 +484,37 @@ class Handler(BaseHTTPRequestHandler):
 
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if BLOB_ROUTING:
-            topic, hits = _topic_of(last_user)
-            if hits > 0 and topic != BLOB_STATE["topic"]:
-                idx = TOPIC_TO_BLOB.get(topic, 0)
-                name = "vt-expert-%02d-Q4_0.gguf" % idx
-                if os.path.isfile(os.path.join(MODELS_DIR, name)):
-                    res = _select_model(name)
+            current = BLOB_STATE["topic"] or "general"
+            decision = _classify_blob(last_user, current)
+            if decision is None:
+                topic, hits = _topic_of(last_user)
+                decision = ("switch", topic) if hits > 0 and topic != current else ("keep", current)
+            topic = decision[1]
+            idx = TOPIC_TO_BLOB.get(topic, 0)
+            name = "vt-expert-%02d-Q4_0.gguf" % idx
+            blob_exists = os.path.isfile(os.path.join(MODELS_DIR, name))
+            if blob_exists and BLOB_STATE["index"] is None:
+                # First message: load a blob without asking.
+                _select_model(name)
+                BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
+                self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
+            elif blob_exists and decision[0] == "switch" and topic != BLOB_STATE["topic"]:
+                # The 135M classifier asked to switch: offer the popup.
+                dec = {"id": time.time(), "value": None, "event": threading.Event()}
+                BLOB_DECISION[0] = dec
+                self._sse({"type": "blob_suggest", "id": dec["id"],
+                           "topic": topic, "index": idx,
+                           "current": BLOB_STATE["topic"]})
+                dec["event"].wait(30)
+                if dec["value"] is True:
+                    _select_model(name)
                     BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
-                    self._sse({"type": "blob", "index": idx, "topic": topic,
-                               "switched": bool(res.get("ok"))})
+                    self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
+                else:
+                    self._sse({"type": "blob", "index": BLOB_STATE["index"],
+                               "topic": BLOB_STATE["topic"], "switched": False})
             else:
-                # Follow-up in the same topic: keep the resident blob, no reload.
+                # Classifier said KEEP: hold the resident blob, no reload.
                 BLOB_STATE["ts"] = time.time()
         if use_search or re.match(r"(?i)^\s*search\b", last_user):
             q = re.sub(r"(?i)^\s*search[:\s]*", "", last_user).strip() or last_user
