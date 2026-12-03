@@ -10,7 +10,11 @@ VibeThinker-3B: 36 layers, hidden 2048, FFN intermediate 11008, tied embedding.
 
 - Attention + embeddings (~0.65B params) stay shared.
 - Each layer's `gate_proj`, `up_proj` [11008, 2048] and `down_proj` [2048, 11008]
-  are split along the intermediate dimension into `K` disjoint expert slices.
+  are split into `K` disjoint expert slices. By default channels are grouped by
+  **gate-weight cosine similarity** (8 k-means iterations), so each expert holds
+  channels that respond to the same input directions — concentrated rather than
+  a diluted contiguous range. Clusters are balanced to equal size for GGUF.
+  Use `--assign contiguous` to compare against plain sequential slices.
 - With `num_experts_per_tok = 1`, inference reads only one slice per token.
 
 | K | moe_intermediate | FFN active | total active (approx) |

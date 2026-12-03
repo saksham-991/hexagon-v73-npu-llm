@@ -17,4 +17,7 @@ if command -v curl >/dev/null 2>&1 && \
   exit 0
 fi
 
+# Start the 360M HTP0 embedding classifier used by the sticky blob router.
+"$DIR/scripts/start-classifier.sh" 2>/dev/null || true
+
 exec /data/data/com.termux/files/usr/bin/python3 "$DIR/app/server.py"
