@@ -17,8 +17,13 @@ ubuntu-latest (16 GB) is sufficient.
 """
 import argparse
 import copy
+import glob
+import gc
 import json
 import os
+import shutil
+import subprocess
+import sys
 
 import numpy as np
 import torch
@@ -78,6 +83,9 @@ def main():
     ap.add_argument("--experts", type=int, default=16)
     ap.add_argument("--assign", choices=("cluster", "contiguous"), default="cluster")
     ap.add_argument("--out", default="out/vibe-moe")
+    ap.add_argument("--gguf-convert", default="", help="convert_hf_to_gguf.py path")
+    ap.add_argument("--quantize-bin", default="", help="llama-quantize path")
+    ap.add_argument("--gguf-out", default="out/blobs-gguf")
     args = ap.parse_args()
 
     K = args.experts
@@ -88,6 +96,12 @@ def main():
     tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=False)
     cfg_dict = copy.deepcopy(dense.config.to_dict())
     sd = dense.state_dict()
+    del dense
+    gc.collect()
+    for cache in glob.glob(os.path.expanduser(
+            "~/.cache/huggingface/hub/models--WeiboAI--VibeThinker-3B*")):
+        shutil.rmtree(cache, ignore_errors=True)
+    print("freed HF download cache", flush=True)
 
     hidden = int(cfg_dict["hidden_size"])
     inter = int(cfg_dict["intermediate_size"])
@@ -184,7 +198,17 @@ def main():
         path = os.path.join(blob_dir, f"vt-expert-{e:02d}")
         blob.save_pretrained(path, safe_serialization=True)
         tok.save_pretrained(path)
-        print("Saved blob", path)
+        print("Saved blob", path, flush=True)
+        if args.gguf_convert and args.quantize_bin:
+            os.makedirs(args.gguf_out, exist_ok=True)
+            f16 = os.path.join(args.gguf_out, f"vt-expert-{e:02d}-f16.gguf")
+            q4 = os.path.join(args.gguf_out, f"vt-expert-{e:02d}-Q4_0.gguf")
+            subprocess.run([sys.executable, args.gguf_convert, path,
+                            "--outtype", "f16", "--outfile", f16], check=True)
+            subprocess.run([args.quantize_bin, f16, q4, "Q4_0"], check=True)
+            os.remove(f16)
+            shutil.rmtree(path)
+            print("Converted+deleted blob", e, flush=True)
 
 
 if __name__ == "__main__":
