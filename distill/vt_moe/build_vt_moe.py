@@ -86,6 +86,7 @@ def main():
     ap.add_argument("--gguf-convert", default="", help="convert_hf_to_gguf.py path")
     ap.add_argument("--quantize-bin", default="", help="llama-quantize path")
     ap.add_argument("--gguf-out", default="out/blobs-gguf")
+    ap.add_argument("--only-expert", type=int, default=-1)
     args = ap.parse_args()
 
     K = args.experts
@@ -189,6 +190,8 @@ def main():
         assigns[i] = (cluster_channels(gate, K, moe_inter) if args.assign == "cluster"
                       else np.arange(inter).reshape(K, moe_inter))
     for e in range(K):
+        if args.only_expert >= 0 and e != args.only_expert:
+            continue
         bsd = {n: t for n, t in sd.items() if ".mlp." not in n}
         for i in range(layers):
             p = f"model.layers.{i}.mlp."
