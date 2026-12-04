@@ -87,6 +87,7 @@ def main():
     ap.add_argument("--quantize-bin", default="", help="llama-quantize path")
     ap.add_argument("--gguf-out", default="out/blobs-gguf")
     ap.add_argument("--only-expert", type=int, default=-1)
+    ap.add_argument("--layers", type=int, default=0, help="truncate to N layers (0 = all)")
     args = ap.parse_args()
 
     K = args.experts
@@ -104,6 +105,12 @@ def main():
         shutil.rmtree(cache, ignore_errors=True)
     print("freed HF download cache", flush=True)
 
+    total_layers = int(cfg_dict["num_hidden_layers"])
+    if args.layers:
+        cfg_dict["num_hidden_layers"] = args.layers
+        sd = {k: v for k, v in sd.items()
+              if not (k.startswith("model.layers.") and int(k.split(".")[2]) >= args.layers)}
+        print(f"truncated to {args.layers}/{total_layers} layers", flush=True)
     hidden = int(cfg_dict["hidden_size"])
     inter = int(cfg_dict["intermediate_size"])
     layers = int(cfg_dict["num_hidden_layers"])

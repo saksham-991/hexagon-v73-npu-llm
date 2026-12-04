@@ -10,6 +10,10 @@ on:
         description: "Number of FFN expert slices (must divide 11008)"
         required: false
         default: "16"
+      layers:
+        description: "Layers to keep from VibeThinker-3B (0 = all 36)"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
           python3 distill/vt_moe/build_vt_moe.py \
             --model WeiboAI/VibeThinker-3B \
             --experts "$EXPERTS" \
+            --layers ${{ github.event.inputs.layers || '0' }} \
             --out out/vibe-moe \
             --gguf-convert llama.cpp/convert_hf_to_gguf.py \
             --quantize-bin llama.cpp/build/bin/llama-quantize \
