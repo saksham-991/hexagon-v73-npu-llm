@@ -1,0 +1,21 @@
+[
+  "systemd unit starts, then immediately dies with status=203/EXEC. What do I check?",
+  "How do I find which process is filling /var on a running server, fast?",
+  "Explain Linux file permissions 4755, 2775, 1777 and when each is dangerous.",
+  "Network troubleshooting: host has an IP but cannot reach the internet. Give an ordered diagnostic path.",
+  "What actually happens during `rm file` and why can space stay used?",
+  "Debugging high iowait with no obvious disk activity. Where do I look?",
+  "Why would mmap of a file succeed but first access segfault (SIGBUS)?",
+  "Explain the difference between a context switch and a mode switch, and why it matters for latency.",
+  "systemd unit exits with 203/EXEC - what do I check?",
+  "How do I cap a service's memory on cgroup v2 without killing it immediately?",
+  "List open deleted files holding disk space.",
+  "Process uses 4 GB RSS but the machine has 8 GB and the OOM killer fired anyway. How can RSS be misleading?",
+  "Why is Linux load average 30 but CPU idle 90%?",
+  "Why does `write(fd, buf, n)` on a TCP socket sometimes return fewer bytes, but on a regular file usually returns n?",
+  "RSS says 4GB but OOM killed it. Why?",
+  "Postgres 8GB RAM, shared_buffers=4GB, work_mem=64MB, max_connections=200. Why can it OOM? Keep it short.",
+  "iOS-style priority inversion: explain it and the fix used in real kernels.",
+  "Why does this mutex not prevent the race? thread1: if (!ready) { data = 1; ready = true; } thread2: if (ready) use(data);",
+  "Safe way to process filenames with spaces in bash?"
+]
