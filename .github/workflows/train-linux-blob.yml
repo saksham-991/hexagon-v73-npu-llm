@@ -37,11 +37,13 @@ jobs:
           du -sh out/blob3
 
       - name: LoRA train blob on teacher answers
+        env:
+          TOKENIZERS_PARALLELISM: "false"
         run: |
           python3 distill/vt_moe/train_blob_lora.py \
             --model out/blob3/blobs/vt-expert-03 \
             --data distill/vt_moe/data/linux-distill.jsonl \
-            --out out/blob3-trained --epochs 3
+            --out out/blob3-trained --epochs 2 --maxlen 512 --batch 2
 
       - name: Build llama.cpp tools
         run: |
