@@ -1,0 +1,84 @@
+name: gen-linux-teacher
+
+# Generate dense VibeThinker teacher answers on GitHub CPU runners.
+# 19 parallel jobs, each loads the Q4_0 GGUF with llama-cli and writes one answer.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      max-parallel: 19
+      matrix:
+        i: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build llama.cpp b12905 CPU
+        run: |
+          git clone --depth 1 --branch b12905 https://github.com/ggml-org/llama.cpp
+          cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DLLAMA_CURL=OFF >/dev/null
+          cmake --build llama.cpp/build -j"$(nproc)" --target llama-cli >/dev/null
+      - name: Download VibeThinker-3B Q4_0
+        run: |
+          curl -fL --retry 5 -o model.gguf \
+            https://huggingface.co/prithivMLmods/VibeThinker-3B-GGUF/resolve/main/VibeThinker-3B.Q4_0.gguf
+          ls -lh model.gguf
+      - name: Generate answer ${{ matrix.i }}
+        run: |
+          QUESTION=$(python3 -c 'import json;print(json.load(open("distill/vt_moe/data/linux-questions.json"))[${{ matrix.i }}])')
+          ./llama.cpp/build/bin/llama-cli -m model.gguf \
+            -p "$QUESTION Be brief. Finish your reasoning and give a short answer." \
+            -n 900 -c 2048 -t 4 --no-warmup -st --no-jinja \
+            --no-display-prompt > raw.txt 2>/dev/null || true
+          python3 - <<PY
+import json
+q = json.load(open("distill/vt_moe/data/linux-questions.json"))[${{ matrix.i }}]
+c = open("raw.txt", errors="ignore").read().strip()
+if "</think>" in c:
+    c = c.split("</think>", 1)[1].strip()
+c = c.replace("<think>", "").strip()
+json.dump({"messages":[{"role":"user","content":q},{"role":"assistant","content":c}],"domain":"linux"},
+          open("answer.json","w"))
+print("answer chars", len(c))
+PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: teacher-${{ matrix.i }}
+          path: answer.json
+          retention-days: 7
+
+  aggregate:
+    needs: generate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: answers
+          pattern: teacher-*
+          merge-multiple: false
+      - name: Combine answers
+        run: |
+          python3 - <<'PY'
+import glob, json, os
+rows=[]
+for f in sorted(glob.glob("answers/teacher-*/answer.json"),
+                key=lambda p: int(p.split("teacher-")[1].split("/")[0])):
+    d=json.load(open(f))
+    if d["messages"][1]["content"]:
+        rows.append(d)
+os.makedirs("out",exist_ok=True)
+with open("out/linux-distill.jsonl","w") as out:
+    for r in rows: out.write(json.dumps(r)+"\n")
+print("combined",len(rows))
+PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-distill
+          path: out/linux-distill.jsonl
+          retention-days: 30
