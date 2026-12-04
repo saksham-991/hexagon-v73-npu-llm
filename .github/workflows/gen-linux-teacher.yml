@@ -35,17 +35,7 @@ jobs:
             -p "$QUESTION Be brief. Finish your reasoning and give a short answer." \
             -n 900 -c 2048 -t 4 --no-warmup -st --no-jinja \
             --no-display-prompt > raw.txt 2>/dev/null || true
-          python3 - <<PY
-import json
-q = json.load(open("distill/vt_moe/data/linux-questions.json"))[${{ matrix.i }}]
-c = open("raw.txt", errors="ignore").read().strip()
-if "</think>" in c:
-    c = c.split("</think>", 1)[1].strip()
-c = c.replace("<think>", "").strip()
-json.dump({"messages":[{"role":"user","content":q},{"role":"assistant","content":c}],"domain":"linux"},
-          open("answer.json","w"))
-print("answer chars", len(c))
-PY
+          python3 distill/vt_moe/extract_answer.py ${{ matrix.i }}
       - uses: actions/upload-artifact@v4
         with:
           name: teacher-${{ matrix.i }}
@@ -64,19 +54,7 @@ PY
           merge-multiple: false
       - name: Combine answers
         run: |
-          python3 - <<'PY'
-import glob, json, os
-rows=[]
-for f in sorted(glob.glob("answers/teacher-*/answer.json"),
-                key=lambda p: int(p.split("teacher-")[1].split("/")[0])):
-    d=json.load(open(f))
-    if d["messages"][1]["content"]:
-        rows.append(d)
-os.makedirs("out",exist_ok=True)
-with open("out/linux-distill.jsonl","w") as out:
-    for r in rows: out.write(json.dumps(r)+"\n")
-print("combined",len(rows))
-PY
+          python3 distill/vt_moe/combine_answers.py
       - uses: actions/upload-artifact@v4
         with:
           name: linux-distill
