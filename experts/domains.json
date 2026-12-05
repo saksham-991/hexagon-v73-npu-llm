@@ -3,7 +3,7 @@
   "name": "DiffuCoder-7B domain expert pack",
   "source_model": "apple/DiffuCoder-7B-Instruct",
   "quant": "Q4_0",
-  "layers": 12,
+  "layers": 0,
   "release_tag": "diffucoder-experts-v1",
   "assets_url": "https://github.com/saksham-991/hexagon-v73-npu-llm/releases/download/diffucoder-experts-v1",
   "default_expert": "coding",

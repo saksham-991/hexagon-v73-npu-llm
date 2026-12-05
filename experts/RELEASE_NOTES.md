@@ -4,10 +4,11 @@ Eight Q4_0 GGUF expert blobs sliced from `apple/DiffuCoder-7B-Instruct`, each
 domain-tuned on the matching `distill/seeds/*.jsonl` set. Only **one** blob is
 loaded on the Hexagon NPU at a time; the rest stay on UFS-backed storage.
 
-Each blob keeps the shared attention/embeddings plus one disjoint FFN channel
-slice, truncated to 12 layers to stay in the device RAM budget (~1 GB weights
-per blob at Q4_0). The original 7B Q4 checkpoint is ~4.6-4.8 GB and cannot fit
-in a 2-3 GB pinned-NPU budget, which is why it is split this way.
+Each blob keeps **all 28 layers**, the shared attention/embeddings, and one
+disjoint 1/8 FFN channel slice. Nothing is layer-truncated. At Q4_0 a blob is
+~1.4 GB, so one active expert stays inside the device RAM budget while the
+other seven remain on flash. The original dense 7B Q4 checkpoint is ~4.6-4.8 GB
+and cannot fit in a 2-3 GB pinned-NPU budget, which is why it is split this way.
 
 `domains.json` maps each domain to its asset file and route keywords. Install
 with:

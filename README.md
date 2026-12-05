@@ -257,10 +257,10 @@ still works too; both are listed in the picker.
 A full 7B Q4_0 checkpoint is ~4.6-4.8 GB and cannot fit a 2-3 GB pinned-NPU
 budget, and llama.cpp's native DiffuCoder diffusion sampler is CPU-only. This
 pack instead slices `apple/DiffuCoder-7B-Instruct` into **8 disjoint FFN expert
-blobs** (shared attention/embeddings + one channel slice each), truncates to 12
-layers, domain-tunes each blob on the matching `distill/seeds/<domain>.jsonl`,
-and quantizes to **Q4_0**. Each blob is ~1 GB, so only one is resident on HTP0
-at a time and the other seven stay on UFS flash.
+blobs** (all 28 layers, shared attention/embeddings + one channel slice each),
+domain-tunes each blob on the matching `distill/seeds/<domain>.jsonl`, and
+quantizes to **Q4_0**. No layers are truncated. Each blob is ~1.4 GB, so only
+one is resident on HTP0 at a time and the other seven stay on UFS flash.
 
 ```bash
 cd "$HOME/npu-llm"
