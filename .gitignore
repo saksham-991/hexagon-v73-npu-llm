@@ -10,3 +10,8 @@ trained/
 dl/
 artifacts/
 android/app/keystore.jks
+bin
+lib
+models
+server.log
+ui.log
