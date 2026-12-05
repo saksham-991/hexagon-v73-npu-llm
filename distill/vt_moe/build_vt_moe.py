@@ -31,6 +31,20 @@ from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig
 
 
+def save_plain_tokenizer(tok, path):
+    """Drop custom-code hooks so the exported blobs load without HF remote code."""
+    tok.save_pretrained(path)
+    cfg = os.path.join(path, "tokenizer_config.json")
+    if os.path.isfile(cfg):
+        with open(cfg) as f:
+            d = json.load(f)
+        d.pop("auto_map", None)
+        if d.get("tokenizer_class") == "DreamTokenizer":
+            d["tokenizer_class"] = "Qwen2TokenizerFast"
+        with open(cfg, "w") as f:
+            json.dump(d, f, indent=2)
+
+
 def cluster_channels(gate, k, size, seed=42):
     """Group FFN channels by gate-weight similarity, then balance to `size`.
 
@@ -187,7 +201,7 @@ def main():
     save_file(new_sd, os.path.join(args.out, "model.safetensors"))
     with open(os.path.join(args.out, "config.json"), "w") as f:
         json.dump(cfg_dict, f, indent=2)
-    tok.save_pretrained(args.out)
+    save_plain_tokenizer(tok, args.out)
     with open(os.path.join(args.out, "conversion.json"), "w") as f:
         json.dump({"source": args.model, "experts": K, "moe_intermediate_size": moe_inter,
                    "active_params_estimate": None, "router": "gate-mean (training-free)",
@@ -230,7 +244,7 @@ def main():
         save_file(bsd, os.path.join(path, "model.safetensors"))
         with open(os.path.join(path, "config.json"), "w") as f:
             json.dump(blob_cfg, f, indent=2)
-        tok.save_pretrained(path)
+        save_plain_tokenizer(tok, path)
         print("Saved blob", path, flush=True)
         if args.gguf_convert and args.quantize_bin:
             os.makedirs(args.gguf_out, exist_ok=True)
