@@ -26,11 +26,21 @@ math/code prompts: ~38-40 t/s decode, ~156-263 t/s prefill, HTP0 only.
 
 ## Performance (measured on-device)
 
+Rows marked "old HVX workaround build" are historical (`npu-b1`). Current
+default is LFM3-1.7B-Frontier Q8_0 on b12905 with HMX.
+
 | Model | pp (t/s) | tg (t/s) | backend | device | notes |
 | --- | --- | --- | --- | --- | --- |
 | Llama-3.2-1B Q4_0 | 82.3 | 32.3 | llama-bench | HTP0 | old HVX workaround build |
 | Qwen3-1.7B Q4_0 | 49-53 | 21-24 | llama-cli | HTP0 | old HVX workaround build |
 | LFM-3-Coder-Claude-Distill-Q4_0 (1.7B) | **156-263** | **38-40** | llama-server | HTP0 | b12905, HMX + FA_SELECT=1 |
+| Qwen3-1.7B Q4_0 | ~250 | ~40 | llama-server | HTP0 | b12905, HMX, 16K ctx |
+| LFM3-1.7B-Frontier Q8_0 | **~582-621** | **~26** | llama-server | HTP0 | b12905, HMX, 16K ctx, OPPOLL=0 |
+
+Prefill saturates near 620 t/s across `-b 256..1024`; decode is bandwidth
+bound (1.8 GB Q8_0 weights x 26 t/s is ~47 GB/s of the 60 GB/s LPDDR5X
+ceiling). OPPOLL=1 adds ~0.9 t/s decode and pegs one core. KV q8_0 does not
+help. Engine footprint at 16K context: 2471 MB (MemAvailable delta).
 
 ## RAM math
 
