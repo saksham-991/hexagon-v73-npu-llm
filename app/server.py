@@ -89,35 +89,6 @@ TOPIC_WORDS = {
 TOPIC_TO_BLOB = {"general": 0, "linux": 3, "coding": 5, "math": 7,
                  "physics": 9, "android": 11, "cooking": 13}
 
-# Optional 8-domain DiffuCoder expert pack. When present it replaces the
-# 16-blob VibeThinker mapping above; routing is automatic and sticky.
-EXPERTS_FILE = os.path.join(MODELS_DIR, "experts", "domains.json")
-EXPERTS = {"experts": [], "by_id": {}, "default": "coding"}
-try:
-    if os.path.isfile(EXPERTS_FILE):
-        with open(EXPERTS_FILE) as f:
-            _em = json.load(f)
-        EXPERTS["experts"] = _em.get("experts", [])
-        EXPERTS["by_id"] = {e["id"]: e for e in EXPERTS["experts"]}
-        EXPERTS["default"] = _em.get("default_expert", "coding")
-except Exception:
-    pass
-EXPERT_AUTO = os.environ.get("EXPERT_AUTO", "1") == "1"
-
-
-def _expert_of(text):
-    """Keyword scoring against the 8 domain manifests; no NPU call."""
-    t = (text or "").lower()
-    best, hits = None, 0
-    extra = {"linux": ("bash script", "shell script", "find files")}
-    for e in EXPERTS["experts"]:
-        # Multi-word and longer keywords are more specific than generic ones.
-        words = list(e.get("keywords", [])) + list(extra.get(e["id"], ()))
-        n = sum(2 if (" " in w or len(w) > 6) else 1 for w in words if w in t)
-        if n > hits:
-            best, hits = e, n
-    return best or EXPERTS["by_id"].get(EXPERTS["default"]), hits
-
 
 def _topic_of(text):
     """Lexical fallback only; the trained 360M router is used when available."""
@@ -177,18 +148,8 @@ def _llama_pids():
                 comm = f.read().strip()
         except Exception:
             continue
-        if comm != "llama-server":
-            continue
-        # The embedding classifier is also a llama-server (port 8091). It must
-        # stay resident across expert swaps or routing silently degrades.
-        try:
-            with open("/proc/%s/cmdline" % name, "rb") as f:
-                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "ignore")
-        except Exception:
-            cmd = ""
-        if "8091" in cmd:
-            continue
-        pids.append(int(name))
+        if comm == "llama-server":
+            pids.append(int(name))
     return pids
 
 
@@ -257,9 +218,6 @@ def _idle_watchdog():
 
 def _model_dirs():
     dirs = [MODELS_DIR]
-    expert_dir = os.path.join(MODELS_DIR, "experts")
-    if os.path.isdir(expert_dir):
-        dirs.append(expert_dir)
     if DROP_MODELS_DIR and os.path.isdir(DROP_MODELS_DIR):
         a = os.path.abspath(DROP_MODELS_DIR)
         if a not in [os.path.abspath(d) for d in dirs]:
@@ -406,16 +364,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"llama": llama_health(), "ctx": CTX, "model": active}))
         if self.path == "/api/models":
             return self._send(200, json.dumps({"models": _models()}))
-        if self.path == "/api/experts":
-            return self._send(200, json.dumps({
-                "installed": bool(EXPERTS["by_id"]),
-                "auto": EXPERT_AUTO,
-                "active": BLOB_STATE["topic"],
-                "default": EXPERTS["default"],
-                "experts": [{"id": e["id"], "label": e.get("label", e["id"]),
-                             "asset": e["asset"], "index": e["index"]}
-                            for e in EXPERTS["experts"]],
-            }))
         if self.path.startswith("/api/search"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0]
             try:
@@ -535,73 +483,38 @@ class Handler(BaseHTTPRequestHandler):
 
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if BLOB_ROUTING:
-            if EXPERTS["by_id"]:
-                # 8-domain DiffuCoder pack: fully automatic, sticky hot-swap.
-                current = BLOB_STATE["topic"] or EXPERTS["default"]
-                decision = _classify_blob(last_user, current)
-                if decision and decision[0] == "switch" and decision[1] in EXPERTS["by_id"]:
-                    topic = decision[1]
-                else:
-                    topic, _ = _expert_of(last_user)
-                exp = EXPERTS["by_id"].get(topic) or EXPERTS["by_id"][EXPERTS["default"]]
-                idx, name = exp["index"], exp["asset"]
-                path = os.path.join(MODELS_DIR, "experts", name)
-                blob_exists = os.path.isfile(path)
-                need_switch = blob_exists and topic != BLOB_STATE["topic"]
-                if blob_exists and (BLOB_STATE["index"] is None or (need_switch and EXPERT_AUTO)):
-                    _select_model(path)
-                    _ensure_classifier()
-                    BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
-                    self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
-                elif need_switch and not EXPERT_AUTO:
-                    dec = {"id": time.time(), "value": None, "event": threading.Event()}
-                    BLOB_DECISION[0] = dec
-                    self._sse({"type": "blob_suggest", "id": dec["id"], "topic": topic,
-                               "index": idx, "current": BLOB_STATE["topic"]})
-                    dec["event"].wait(30)
-                    if dec["value"] is True:
-                        _select_model(path)
-                        _ensure_classifier()
-                        BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
-                        self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
-                    else:
-                        self._sse({"type": "blob", "index": BLOB_STATE["index"],
-                                   "topic": BLOB_STATE["topic"], "switched": False})
-                else:
-                    BLOB_STATE["ts"] = time.time()
-            else:
-                current = BLOB_STATE["topic"] or "general"
-                decision = _classify_blob(last_user, current)
-                if decision is None:
-                    topic, hits = _topic_of(last_user)
-                    decision = ("switch", topic) if hits > 0 and topic != current else ("keep", current)
-                topic = decision[1]
-                idx = TOPIC_TO_BLOB.get(topic, 0)
-                name = "vt-expert-%02d-Q4_0.gguf" % idx
-                blob_exists = os.path.isfile(os.path.join(MODELS_DIR, name))
-                if blob_exists and BLOB_STATE["index"] is None:
-                    # First message: load a blob without asking.
+            current = BLOB_STATE["topic"] or "general"
+            decision = _classify_blob(last_user, current)
+            if decision is None:
+                topic, hits = _topic_of(last_user)
+                decision = ("switch", topic) if hits > 0 and topic != current else ("keep", current)
+            topic = decision[1]
+            idx = TOPIC_TO_BLOB.get(topic, 0)
+            name = "vt-expert-%02d-Q4_0.gguf" % idx
+            blob_exists = os.path.isfile(os.path.join(MODELS_DIR, name))
+            if blob_exists and BLOB_STATE["index"] is None:
+                # First message: load a blob without asking.
+                _select_model(name)
+                BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
+                self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
+            elif blob_exists and decision[0] == "switch" and topic != BLOB_STATE["topic"]:
+                # The 360M classifier asked to switch: offer the popup.
+                dec = {"id": time.time(), "value": None, "event": threading.Event()}
+                BLOB_DECISION[0] = dec
+                self._sse({"type": "blob_suggest", "id": dec["id"],
+                           "topic": topic, "index": idx,
+                           "current": BLOB_STATE["topic"]})
+                dec["event"].wait(30)
+                if dec["value"] is True:
                     _select_model(name)
                     BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
                     self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
-                elif blob_exists and decision[0] == "switch" and topic != BLOB_STATE["topic"]:
-                    # The 360M classifier asked to switch: offer the popup.
-                    dec = {"id": time.time(), "value": None, "event": threading.Event()}
-                    BLOB_DECISION[0] = dec
-                    self._sse({"type": "blob_suggest", "id": dec["id"],
-                               "topic": topic, "index": idx,
-                               "current": BLOB_STATE["topic"]})
-                    dec["event"].wait(30)
-                    if dec["value"] is True:
-                        _select_model(name)
-                        BLOB_STATE.update(index=idx, topic=topic, ts=time.time())
-                        self._sse({"type": "blob", "index": idx, "topic": topic, "switched": True})
-                    else:
-                        self._sse({"type": "blob", "index": BLOB_STATE["index"],
-                                   "topic": BLOB_STATE["topic"], "switched": False})
                 else:
-                    # Classifier said KEEP: hold the resident blob, no reload.
-                    BLOB_STATE["ts"] = time.time()
+                    self._sse({"type": "blob", "index": BLOB_STATE["index"],
+                               "topic": BLOB_STATE["topic"], "switched": False})
+            else:
+                # Classifier said KEEP: hold the resident blob, no reload.
+                BLOB_STATE["ts"] = time.time()
         if use_search or re.match(r"(?i)^\s*search\b", last_user):
             q = re.sub(r"(?i)^\s*search[:\s]*", "", last_user).strip() or last_user
             search_started = time.time()
