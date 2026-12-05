@@ -9,7 +9,7 @@ export ADSP_LIBRARY_PATH="$DIR/lib"
 export GGML_HEXAGON_FA_SELECT="${GGML_HEXAGON_FA_SELECT:-1}"
 # Busy-polling pegs one core (cpu7 / Cortex-X4 prime on 8-core Snapdragons).
 # Disabled by default; inference stays fully on HTP0 either way.
-export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-1}"
+export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-0}"
 export GGML_HEXAGON_OPQUEUE="${GGML_HEXAGON_OPQUEUE:-32}"
 export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
 MODEL="${MODEL:-$DIR/models/Qwen3-1.7B-Q4_0.gguf}"

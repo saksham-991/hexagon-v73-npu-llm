@@ -16,11 +16,11 @@ export ADSP_LIBRARY_PATH="$DIR/lib"
 # and the unsigned cDSP PD is accessible from an untrusted_app.
 export GGML_HEXAGON_FA_SELECT="${GGML_HEXAGON_FA_SELECT:-1}"
 # Busy-polling the DSP queue removes the per-batch wait on decode (~3 t/s) but
-# pegs one Linux core at 100%. Keep it ON, and pin llama.cpp to the lowest-
-# capacity cluster below so that spinner sits on an A520 little core (cpu0-2),
-# never on the Cortex-X4 prime. Tensor math stays 100% on HTP0.
-# Override with =0 if you prefer no pegged core at all.
-export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-1}"
+# pegs one Linux core at 100% (the Cortex-X4 prime on 8-core Snapdragons).
+# Off by default: those ~3 t/s are not worth a permanently maxed prime core.
+# Tensor math stays 100% on HTP0 either way. Override with =1 only if you
+# explicitly want the spinner back.
+export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-0}"
 export GGML_HEXAGON_OPQUEUE="${GGML_HEXAGON_OPQUEUE:-32}"
 export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
 
@@ -46,9 +46,9 @@ if command -v curl >/dev/null 2>&1 && \
   exit 0
 fi
 
-# Keep the OPPOLL busy-spinner on ONE little A520 core (the lowest-capacity
-# core, cpu0 here), so it never touches the Cortex-X4 prime or the big cluster.
-# Tensor math is on HTP0; this mask only affects control/tokenizer/FastRPC.
+# Keep control/tokenizer/FastRPC off the highest-capacity core (the Cortex-X4
+# prime), so nothing extra lands there. With OPPOLL=0 there is no busy spinner;
+# this mask only affects control threads, tensor math stays on HTP0.
 # Override with NPU_CPU_MASK="0-2" or any other taskset list if you want more.
 NPU_CPU_MASK="${NPU_CPU_MASK:-}"
 if [ -z "$NPU_CPU_MASK" ]; then
@@ -68,7 +68,7 @@ TASKSET=/data/data/com.termux/files/usr/bin/taskset
 [ -x "$TASKSET" ] || TASKSET=$(command -v taskset 2>/dev/null || true)
 RUNNER=""
 if [ -n "$NPU_CPU_MASK" ] && [ -n "$TASKSET" ]; then
-  echo "CPU affinity: llama-server pinned to single A520 core $NPU_CPU_MASK (OPPOLL spinner stays there)"
+  echo "CPU affinity: llama-server control threads pinned to core $NPU_CPU_MASK (OPPOLL=0: no spinner)"
   RUNNER="$TASKSET -c $NPU_CPU_MASK"
 fi
 
