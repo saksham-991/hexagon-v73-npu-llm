@@ -149,7 +149,8 @@ real Google-ranked source (kept out of git, in the environment or in
 
 ```bash
 # Gemini grounding (Google AI Studio key)
-GEMINI_API_KEY=...
+GEMINI_API_KEY=...          # Google grounding via Gemini
+EXA_API_KEY=...             # Exa semantic search
 # or the canonical Custom Search JSON API
 GOOGLE_CSE_API_KEY=... GOOGLE_CSE_ID=...
 ```

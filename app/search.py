@@ -34,6 +34,7 @@ _load_env_files()
 # (GOOGLE_CSE_API_KEY + GOOGLE_CSE_ID) or Gemini grounding (GEMINI_API_KEY).
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
 GEMINI_SEARCH_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "gemini-3.5-flash")
+EXA_KEY = os.environ.get("EXA_API_KEY") or ""
 CSE_KEY = os.environ.get("GOOGLE_CSE_API_KEY") or ""
 CSE_ID = os.environ.get("GOOGLE_CSE_ID") or ""
 
@@ -340,6 +341,31 @@ def _gemini_google(query, n, cb):
     return out
 
 
+def _exa(query, n, cb):
+    """Exa semantic web search API (EXA_API_KEY)."""
+    if not EXA_KEY:
+        return []
+    _progress(cb, "engine", "Exa")
+    payload = {"query": query, "numResults": max(1, min(n, 10)),
+               "contents": {"text": {"maxCharacters": 600}}}
+    out = []
+    try:
+        r = _SESSION.post("https://api.exa.ai/search",
+                          headers={"x-api-key": EXA_KEY, "Content-Type": "application/json"},
+                          json=payload, timeout=(3, 15))
+        d = r.json()
+        for i, it in enumerate(d.get("results", [])[:n]):
+            out.append({"title": it.get("title") or it.get("url", ""),
+                        "url": it.get("url", ""),
+                        "snippet": (it.get("text") or "")[:300],
+                        "content": (it.get("text") or "")[:600],
+                        "engine_rank": i})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "Exa", count=len(out))
+    return out
+
+
 # ---- query analysis & ranking (unchanged logic) ----
 STOP = set("a an the and or of to in for on with is are was were be been being "
            "this that these those it its as at by from how what why when where "
@@ -533,6 +559,25 @@ def _dedupe(results):
         out.append(r)
     return out
 
+def _text(r):
+    return (r.get("title", "") + " " + r.get("snippet", "") + " " + r.get("url", "")).lower()
+
+
+def _final_rank(results, terms):
+    """Merge engines by their own order, then weight matched terms by inverse
+    document frequency: a rare term ("termux") beats a generic one ("release").
+    This is what search engines do; there is no site allowlist here."""
+    order = sorted(range(len(results)), key=lambda i: (results[i].get("engine_rank", 999), i))
+    for g, i in enumerate(order):
+        results[i]["global_rank"] = g
+    df = {t: sum(1 for r in results if t in _text(r)) for t in terms}
+    for r in results:
+        text = _text(r)
+        rel = sum(1.0 / (1 + df[t]) for t in terms if t in text)
+        r["score"] = round(max(0.0, 6.0 - r["global_rank"] * 0.5) + rel * 3, 3)
+    return sorted(results, key=lambda r: r["score"], reverse=True)
+
+
 # ---- page fetch (session-reusing) ----
 _CHROME = re.compile(
     r"(skip to content|navigation menu|sign in|sign up|you signed (in|out)|"
@@ -611,7 +656,7 @@ def _search_once(query, n, cb, recent, deadline):
 
     # Every source runs for every query, like a person opening a search engine
     # plus the specialty sites they know. No per-topic source priority.
-    engines = [_google_cse, _gemini_google, _ddg, _bing, _wikipedia_summary,
+    engines = [_google_cse, _gemini_google, _exa, _ddg, _bing, _wikipedia_summary,
                _stackexchange, _arxiv, _hn]
 
     with ThreadPoolExecutor(max_workers=len(engines)) as ex:
@@ -654,10 +699,9 @@ def _search_once(query, n, cb, recent, deadline):
                 _progress(cb, "engine_error", str(e)[:120])
 
     results = _dedupe(collected)
-    for i, r in enumerate(results):
+    for r in results:
         r["domain"] = domain(r.get("url", ""))
-        r["score"] = _score(r, terms, hints, i)
-    return sorted(results, key=lambda r: r["score"], reverse=True)
+    return _final_rank(results, terms)
 
 # ---- public entry point ----
 def ddg_search(query, n=None, progress=None):
@@ -700,10 +744,9 @@ def ddg_search(query, n=None, progress=None):
 
     results = _dedupe(collected)
     terms = _terms(query)
-    for i, r in enumerate(results):
+    for r in results:
         r["domain"] = domain(r.get("url", ""))
-        r["score"] = _score(r, terms, hints, i)
-    results.sort(key=lambda r: r["score"], reverse=True)
+    results = _final_rank(results, terms)
     filtered = [r for r in results if r["score"] >= 1.7 or any(
         h in r["domain"] for h in hints)]
     results = (filtered or results)[:target]
