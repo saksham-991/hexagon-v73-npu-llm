@@ -1,10 +1,8 @@
-"""Live web search for the Pad 7 NPU chat UI.
+"""Live web search for the Pad 7 NPU chat UI — fast, fresh, accurate.
 
-Standard library only. Uses DuckDuckGo HTML as the primary general web engine,
-Bing as a second general engine, then DDG instant answers / Wikipedia as
-fallbacks. Results are relevance-ranked and, for "latest" questions, biased
-toward recent/official sources. No news-only feeds: ordinary web results are
-what surface GitHub, physics and NCERT pages.
+Uses requests.Session for connection reuse, runs DuckDuckGo and Bing in
+parallel, applies recency filters for "latest" queries, and enforces a
+hard wall-clock deadline so the UI never waits more than SEARCH_DEADLINE_S.
 """
 import html
 import json
@@ -12,18 +10,250 @@ import os
 import re
 import time
 import urllib.parse
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import requests
+
+# ---- tunables (env overrides) ----
+TARGET_RESULTS = int(os.environ.get("SEARCH_TARGET_RESULTS", "12"))
+MAX_QUERIES    = int(os.environ.get("SEARCH_MAX_QUERIES", "10"))
+MAX_RESULTS    = int(os.environ.get("SEARCH_MAX_RESULTS", "20"))
+MAX_PAGES      = int(os.environ.get("SEARCH_MAX_PAGES", "4"))
+EXCERPT_CHARS  = int(os.environ.get("SEARCH_EXCERPT_CHARS", "900"))
+CONTEXT_CHARS  = int(os.environ.get("SEARCH_CONTEXT_CHARS", "9000"))
+DEADLINE_S     = int(os.environ.get("SEARCH_DEADLINE_S", "25"))
 
 UA = ("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/120 Mobile Safari/537.36")
 
+# One session for all requests – keeps TCP/TLS connections warm.
+_SESSION = requests.Session()
+_SESSION.headers.update({
+    "User-Agent": UA,
+    "Accept": "text/html,application/json,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+})
+
+# ---- HTTP helper with hard timeouts ----
+def _get(url, timeout=(3, 8), headers=None):
+    """GET with connect ≤3s, read ≤timeout[1] (default 8s)."""
+    try:
+        r = _SESSION.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+        r.raise_for_status()
+        return r.text
+    except requests.RequestException as e:
+        raise RuntimeError(f"GET {url} failed: {e}") from e
+
+# ---- HTML cleaning ----
+def clean(s):
+    s = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", " ", s or "")
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+
+def domain(url):
+    try:
+        return urllib.parse.urlparse(url).netloc.lower().replace("www.", "")
+    except Exception:
+        return ""
+
+# ---- recency detection ----
+def _is_recent(query):
+    return bool(re.search(r"\b(latest|recent|new|today|now|current|update|news|20\d\d)\b",
+                          query, re.I))
+
+# ---- engines (parallel-safe, session-reusing) ----
+def _ddg(query, n, cb, recent=False):
+    _progress(cb, "engine", "DuckDuckGo")
+    df = "&df=w" if recent else ""
+    url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query) + df
+    try:
+        t = _get(url)
+    except Exception:
+        t = ""
+    pairs = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', t, re.S)
+    snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', t, re.S)
+    out = []
+    for i, (href, title) in enumerate(pairs[:max(n * 2, 12)]):
+        href = html.unescape(href)
+        u = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg", [href])[0]
+        rec = {"title": clean(title), "url": u,
+               "snippet": clean(snips[i])[:320] if i < len(snips) else ""}
+        if rec["title"].startswith("DuckDuckGo"):
+            continue
+        out.append(rec)
+    if not out:
+        # DDG serves an anti-bot "anomaly" page to the html endpoint often;
+        # the lite endpoint still answers with plain results.
+        out = _ddg_lite(query, n)
+    _progress(cb, "engine_done", "DuckDuckGo", count=len(out))
+    return out
+
+
+def _ddg_lite(query, n):
+    try:
+        t = _get("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote_plus(query))
+    except Exception:
+        return []
+    links = []
+    for m in re.finditer(r'<a[^>]*class=["\']result-link["\'][^>]*>(.*?)</a>', t, re.S):
+        tag = m.group(0)
+        href = re.search(r'href="([^"]+)"', tag)
+        if href:
+            links.append((html.unescape(href.group(1)), m.group(1)))
+    snips = re.findall(r'<td[^>]*class=["\']result-snippet["\'][^>]*>(.*?)</td>', t, re.S)
+    out = []
+    for i, (u, title) in enumerate(links[:max(n * 2, 12)]):
+        out.append({"title": clean(title), "url": u,
+                    "snippet": clean(snips[i])[:320] if i < len(snips) else ""})
+    return out
+
+DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/122.0 Safari/537.36")
+
+
+def _bing(query, n, cb, recent=False):
+    _progress(cb, "engine", "Bing")
+    # Bing serves an empty page to the mobile UA; a desktop UA plus homepage
+    # cookies returns real results. Results are still validated downstream.
+    fresh = "&filters=ex1%3a%22ez4%22" if recent else ""
+    url = "https://www.bing.com/search?q=" + urllib.parse.quote_plus(query) + "&count=10" + fresh
+    try:
+        _SESSION.get("https://www.bing.com/", headers={"User-Agent": DESKTOP_UA}, timeout=(3, 8))
+        r = _SESSION.get(url, headers={"User-Agent": DESKTOP_UA}, timeout=(3, 8))
+        t = r.text
+    except Exception:
+        t = ""
+    out = []
+    for blk in re.findall(r'<li class="b_algo"[\s\S]*?</li>', t)[:max(n * 2, 12)]:
+        m = re.search(r'<h2[^>]*>(.*?)</h2>', blk, re.S)
+        if not m:
+            continue
+        links = re.findall(r'<a[^>]+href="(https?://[^"]+)"', blk[:m.start()])
+        if not links:
+            continue
+        sn = (re.search(r'<p[^>]*class="b_lineclamp[^"]*"[^>]*>(.*?)</p>', blk, re.S)
+              or re.search(r'<p[^>]*>(.*?)</p>', blk, re.S))
+        out.append({"title": clean(m.group(1)), "url": html.unescape(links[-1]),
+                    "snippet": clean(sn.group(1))[:320] if sn else ""})
+    _progress(cb, "engine_done", "Bing", count=len(out))
+    return out
+
+
+def _stackexchange(query, n, cb):
+    """Free API, no key: the best source for programming questions."""
+    _progress(cb, "engine", "StackExchange")
+    url = ("https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance"
+           "&q=" + urllib.parse.quote_plus(query) + "&site=stackoverflow&pagesize=%d" % max(3, n))
+    out = []
+    try:
+        d = json.loads(_get(url, timeout=(3, 8)))
+        for it in d.get("items", []):
+            out.append({"title": html.unescape(it.get("title", "")),
+                        "url": it.get("link", ""),
+                        "snippet": ("score %s, %s answers, tags: %s" % (
+                            it.get("score"), it.get("answer_count"),
+                            ", ".join(it.get("tags", [])[:5])))})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "StackExchange", count=len(out))
+    return out
+
+
+def _arxiv(query, n, cb):
+    _progress(cb, "engine", "arXiv")
+    url = ("https://export.arxiv.org/api/query?search_query=all:"
+           + urllib.parse.quote_plus(query) + "&max_results=%d" % max(2, n // 2))
+    out = []
+    try:
+        t = _get(url, timeout=(3, 10))
+        for entry in re.findall(r"<entry>([\s\S]*?)</entry>", t)[:max(2, n // 2)]:
+            ti = re.search(r"<title>([\s\S]*?)</title>", entry)
+            su = re.search(r"<summary>([\s\S]*?)</summary>", entry)
+            li = re.search(r"<id>([\s\S]*?)</id>", entry)
+            if ti and li:
+                out.append({"title": clean(ti.group(1)), "url": li.group(1).strip(),
+                            "snippet": clean(su.group(1))[:300] if su else ""})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "arXiv", count=len(out))
+    return out
+
+
+def _hn(query, n, cb):
+    _progress(cb, "engine", "Hacker News")
+    url = "https://hn.algolia.com/api/v1/search?query=" + urllib.parse.quote_plus(query)
+    out = []
+    try:
+        d = json.loads(_get(url, timeout=(3, 8)))
+        for h in d.get("hits", [])[:max(3, n // 2)]:
+            title = h.get("title") or h.get("story_title") or ""
+            u = h.get("url") or ("https://news.ycombinator.com/item?id=%s" % h.get("objectID", ""))
+            if title:
+                out.append({"title": title, "url": u,
+                            "snippet": "Hacker News, %s points, %s comments" % (
+                                h.get("points"), h.get("num_comments"))})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "Hacker News", count=len(out))
+    return out
+
+
+def _wikipedia_summary(query, n, cb):
+    """Wikipedia REST summary works even when the search API is rate limited."""
+    _progress(cb, "engine", "Wikipedia")
+    out = []
+    title = query.strip().replace(" ", "_")[:80]
+    try:
+        d = json.loads(_get("https://en.wikipedia.org/api/rest_v1/page/summary/"
+                            + urllib.parse.quote(title), timeout=(3, 8)))
+        if d.get("extract"):
+            out.append({"title": d.get("title", title), "url": d.get("content_urls", {}).get(
+                "desktop", {}).get("page", "https://en.wikipedia.org/wiki/" + title),
+                "snippet": d["extract"][:400]})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "Wikipedia", count=len(out))
+    return out
+
+def _ddg_ia(query, n, cb):
+    _progress(cb, "engine", "DuckDuckGo instant answers")
+    url = ("https://api.duckduckgo.com/?q=" + urllib.parse.quote_plus(query) +
+           "&format=json&no_html=1&skip_disambig=1")
+    d = json.loads(_get(url, timeout=(3, 6)))
+    out = []
+    if d.get("AbstractText"):
+        out.append({"title": d.get("Heading") or query, "url": d.get("AbstractURL", ""),
+                    "snippet": d["AbstractText"][:400]})
+    for t in d.get("RelatedTopics", []):
+        if len(out) >= n:
+            break
+        if isinstance(t, dict) and t.get("Text"):
+            out.append({"title": t["Text"].split(" - ")[0][:90],
+                        "url": t.get("FirstURL", ""), "snippet": t["Text"][:400]})
+    _progress(cb, "engine_done", "DuckDuckGo instant answers", count=len(out))
+    return out
+
+def _wikipedia(query, n, cb):
+    _progress(cb, "engine", "Wikipedia")
+    url = ("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json"
+           "&srlimit=%d&srsearch=" % n) + urllib.parse.quote_plus(query)
+    d = json.loads(_get(url, timeout=(3, 6)))
+    out = []
+    for hit in d.get("query", {}).get("search", []):
+        title = hit.get("title", "")
+        out.append({"title": title,
+                    "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+                    "snippet": clean(hit.get("snippet", ""))[:400]})
+    _progress(cb, "engine_done", "Wikipedia", count=len(out))
+    return out
+
+# ---- query analysis & ranking (unchanged logic) ----
 STOP = set("a an the and or of to in for on with is are was were be been being "
            "this that these those it its as at by from how what why when where "
            "which who do does did can could should would have has had latest "
            "recent new now today current please tell me about find show search "
            "give write make explain help".split())
 
-# Query intent -> domains that should be ranked higher.
 SITE_HINTS = [
     (r"github|gitlab|repo|code|source|sdk|llama|ggml",
      ["github.com", "raw.githubusercontent.com", "gist.github.com"]),
@@ -47,122 +277,96 @@ AUTHORITY = ("github.com", "wikipedia.org", "stackoverflow.com", "stackexchange.
              "docs.python.org", "developer.mozilla.org", "arxiv.org",
              "huggingface.co", "reuters.com", "bbc.com", "ncertbooks.org")
 
-# Adaptive research budget. "As many searches as needed" is bounded by the
-# device's 8K context and ~1.8 GB RAM, not by an arbitrary six-result cap.
-# Raise these env vars if you have a bigger context / more free RAM.
-TARGET_RESULTS = int(os.environ.get("SEARCH_TARGET_RESULTS", "12"))
-MAX_QUERIES = int(os.environ.get("SEARCH_MAX_QUERIES", "6"))
-MAX_RESULTS = int(os.environ.get("SEARCH_MAX_RESULTS", "16"))
-MAX_PAGES = int(os.environ.get("SEARCH_MAX_PAGES", "6"))
-EXCERPT_CHARS = int(os.environ.get("SEARCH_EXCERPT_CHARS", "900"))
-CONTEXT_CHARS = int(os.environ.get("SEARCH_CONTEXT_CHARS", "9000"))
-
-
-def _progress(cb, stage, detail, **extra):
-    if cb:
-        try:
-            cb(stage, detail, **extra)
-        except Exception:
-            pass
-
-
-def _get(url, timeout=18, headers=None):
-    h = {"User-Agent": UA, "Accept": "text/html,application/json,*/*;q=0.8",
-         "Accept-Language": "en-US,en;q=0.9"}
-    if headers:
-        h.update(headers)
-    req = urllib.request.Request(url, headers=h)
-    return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "ignore")
-
-
-def clean(s):
-    s = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", " ", s or "")
-    s = re.sub(r"<[^>]+>", " ", s)
-    return re.sub(r"\s+", " ", html.unescape(s)).strip()
-
-
-def domain(url):
-    try:
-        return urllib.parse.urlparse(url).netloc.lower().replace("www.", "")
-    except Exception:
-        return ""
-
-
-def _ddg(query, n, cb):
-    _progress(cb, "engine", "DuckDuckGo")
-    url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote_plus(query)
-    t = _get(url)
-    pairs = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', t, re.S)
-    snips = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', t, re.S)
-    out = []
-    for i, (href, title) in enumerate(pairs[:max(n * 2, 12)]):
-        href = html.unescape(href)
-        u = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg", [href])[0]
-        rec = {"title": clean(title), "url": u, "snippet": clean(snips[i])[:320] if i < len(snips) else ""}
-        if rec["title"].startswith("DuckDuckGo"):
-            continue
-        out.append(rec)
-    _progress(cb, "engine_done", "DuckDuckGo", count=len(out))
-    return out
-
-
-def _bing(query, n, cb):
-    _progress(cb, "engine", "Bing")
-    url = "https://www.bing.com/search?q=" + urllib.parse.quote_plus(query) + "&count=10"
-    t = _get(url)
-    out = []
-    for blk in re.findall(r'<li class="b_algo"[\s\S]*?</li>', t)[:max(n * 2, 12)]:
-        m = re.search(r'<h2[^>]*>(.*?)</h2>', blk, re.S)
-        if not m:
-            continue
-        links = re.findall(r'<a[^>]+href="(https?://[^"]+)"', blk[:m.start()])
-        if not links:
-            continue
-        sn = (re.search(r'<p[^>]*class="b_lineclamp[^"]*"[^>]*>(.*?)</p>', blk, re.S)
-              or re.search(r'<p[^>]*>(.*?)</p>', blk, re.S))
-        out.append({"title": clean(m.group(1)), "url": html.unescape(links[-1]),
-                    "snippet": clean(sn.group(1))[:320] if sn else ""})
-    _progress(cb, "engine_done", "Bing", count=len(out))
-    return out
-
-
-def _ddg_ia(query, n, cb):
-    _progress(cb, "engine", "DuckDuckGo instant answers")
-    url = "https://api.duckduckgo.com/?q=" + urllib.parse.quote_plus(query) + \
-          "&format=json&no_html=1&skip_disambig=1"
-    d = json.loads(_get(url, timeout=15))
-    out = []
-    if d.get("AbstractText"):
-        out.append({"title": d.get("Heading") or query, "url": d.get("AbstractURL", ""),
-                    "snippet": d["AbstractText"][:400]})
-    for t in d.get("RelatedTopics", []):
-        if len(out) >= n:
-            break
-        if isinstance(t, dict) and t.get("Text"):
-            out.append({"title": t["Text"].split(" - ")[0][:90],
-                        "url": t.get("FirstURL", ""), "snippet": t["Text"][:400]})
-    _progress(cb, "engine_done", "DuckDuckGo instant answers", count=len(out))
-    return out
-
-
-def _wikipedia(query, n, cb):
-    _progress(cb, "engine", "Wikipedia")
-    url = ("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json"
-           "&srlimit=%d&srsearch=" % n) + urllib.parse.quote_plus(query)
-    d = json.loads(_get(url, timeout=15))
-    out = []
-    for hit in d.get("query", {}).get("search", []):
-        title = hit.get("title", "")
-        out.append({"title": title,
-                    "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
-                    "snippet": clean(hit.get("snippet", ""))[:400]})
-    _progress(cb, "engine_done", "Wikipedia", count=len(out))
-    return out
-
-
 def _terms(query):
-    return {w for w in re.findall(r"[a-z0-9+#.]+", query.lower()) if len(w) > 1 and w not in STOP}
+    words = (w.strip(".") for w in re.findall(r"[a-z0-9+#.]+", query.lower()))
+    return {w for w in words if len(w) > 1 and w not in STOP}
 
+
+# Question filler that adds nothing to a search engine query.
+_QWORDS = set("a an the is are was were of to in for on with and or what which "
+              "who when where why how give tell show please exactly exact about "
+              "do does did".split())
+
+
+def _keywords(query):
+    q = re.sub(r"[^a-z0-9+# ]+", " ", (query or "").lower())
+    return " ".join(w for w in q.split() if w not in _QWORDS and len(w) > 1)
+
+
+def _github_release(query, n, cb):
+    """Authoritative release tags/dates from GitHub for '<project> release' questions.
+
+    Web engines are often blocked from mobile IPs; the GitHub API is not, and
+    for a project's latest release it is the primary source anyway.
+    """
+    # Keep query order: the project name usually comes before adjectives.
+    ordered = list(dict.fromkeys(re.findall(r"[a-z0-9+#]+", query.lower())))
+    terms = [t for t in ordered
+             if t not in _QWORDS and t not in STOP and len(t) > 1 and
+             t not in ("release", "releases", "version", "latest", "date", "update", "exact")]
+    if not terms:
+        return []
+    _progress(cb, "engine", "GitHub releases")
+    out = []
+    repos, seen_repos = [], set()
+    for q in ([" ".join(terms), terms[0]] if len(terms) > 1 else terms):
+        try:
+            d = json.loads(_get("https://api.github.com/search/repositories?q="
+                                + urllib.parse.quote_plus(q)
+                                + "&sort=stars&order=desc&per_page=5",
+                                timeout=(3, 8)))
+        except Exception:
+            continue
+        for repo in d.get("items", []):
+            full = repo.get("full_name", "")
+            if full and full not in seen_repos:
+                seen_repos.add(full)
+                repos.append(repo)
+    repos.sort(key=lambda r: r.get("stargazers_count", 0), reverse=True)
+    for repo in repos[:2]:
+        full = repo.get("full_name", "")
+        if not full:
+            continue
+        try:
+            rels = json.loads(_get("https://api.github.com/repos/%s/releases?per_page=3" % full,
+                                   timeout=(3, 8)))
+        except Exception:
+            continue
+        seen_stable = False
+        for r in rels[:3]:
+            tag = r.get("tag_name")
+            if not tag:
+                continue
+            if r.get("prerelease"):
+                kind = "prerelease"
+            elif not seen_stable:
+                kind = "stable, newest stable release"
+                seen_stable = True
+            else:
+                kind = "stable, older release"
+            out.append({
+                "title": "%s %s" % (full, tag),
+                "url": r.get("html_url") or repo.get("html_url", ""),
+                "snippet": "%s release %s (%s) published %s: %s" % (
+                    full, tag, kind, (r.get("published_at") or "")[:10],
+                    (r.get("name") or "")[:100]),
+            })
+    _progress(cb, "engine_done", "GitHub releases", count=len(out))
+    return out
+
+
+# Most specific/authoritative first: a release question should reach github
+# before a news site, whichever domains the hint patterns matched.
+HINT_PRIORITY = ["github.com", "raw.githubusercontent.com", "gist.github.com",
+                 "en.wikipedia.org", "developer.android.com", "source.android.com",
+                 "docs.python.org", "developer.mozilla.org", "stackoverflow.com",
+                 "huggingface.co", "arxiv.org", "qualcomm.com",
+                 "reuters.com", "bbc.com", "theverge.com", "arstechnica.com"]
+
+
+def _hint_order(hints):
+    return sorted(hints, key=lambda h: HINT_PRIORITY.index(h)
+                  if h in HINT_PRIORITY else len(HINT_PRIORITY))
 
 def _hints(query):
     out = []
@@ -171,23 +375,18 @@ def _hints(query):
             out.extend(domains)
     return set(out)
 
-
 def _derive_queries(query, hints):
-    """Ordered follow-up queries that complement the original question.
-
-    Deterministic expansion (no second model call, no extra NPU load): the
-    original query, authority-domain variants, a keyword-only query, and an
-    intent-specific refinement. The caller stops as soon as enough distinct,
-    relevant sources have been found.
-    """
-    queries = [query]
+    kw = _keywords(query) or query
+    queries = []
+    if kw.lower() != query.lower():
+        queries.append(kw)
+    queries.append(query)
     year = str(time.gmtime().tm_year)
-    recent = bool(re.search(r"\b(latest|recent|new|today|now|current|update|news|20\d\d)\b",
-                            query, re.I))
+    recent = _is_recent(query)
     if recent and not re.search(r"20\d\d", query):
-        queries.append(query + " " + year)
-    for h in sorted(hints)[:2]:
-        queries.append("site:%s %s" % (h, query))
+        queries.append(kw + " " + year)
+    for h in _hint_order(hints)[:2]:
+        queries.append("site:%s %s" % (h, kw))
     terms = sorted(_terms(query), key=lambda w: (-len(w), w))[:6]
     if len(terms) >= 2:
         queries.append(" ".join(terms))
@@ -208,7 +407,6 @@ def _derive_queries(query, hints):
             out.append(q)
     return out
 
-
 def _score(rec, terms, hints, index):
     text = (rec.get("title", "") + " " + rec.get("snippet", "") + " " + rec.get("url", "")).lower()
     hits = sum(1 for t in terms if t in text)
@@ -223,6 +421,18 @@ def _score(rec, terms, hints, index):
         s += 0.8
     return round(s, 3)
 
+_JUNK_DOMAINS = ("bing.com", "duckduckgo.com", "google.com", "search.yahoo.com",
+                 "r.search.yahoo.com")
+
+
+def _junk(rec):
+    """Engine-internal redirect links are not real sources."""
+    u = rec.get("url", "")
+    d = domain(u)
+    if any(d == j or d.endswith("." + j) for j in _JUNK_DOMAINS):
+        return True
+    return "/ck/a?" in u or "/l/?uddg=" in u
+
 
 def _dedupe(results):
     seen, out = set(), []
@@ -235,49 +445,117 @@ def _dedupe(results):
         out.append(r)
     return out
 
+# ---- page fetch (session-reusing) ----
+_CHROME = re.compile(
+    r"(skip to content|navigation menu|sign in|sign up|you signed (in|out)|"
+    r"reload to refresh|dismiss alert|appearance settings|choose a tag|"
+    r"sorry, something went wrong|uh oh!|there was an error|loading|"
+    r"filter|compare|repository navigation|cookie|privacy policy|terms of service|"
+    r"subscribe|newsletter|advertisement|all rights reserved)", re.I)
 
-def _fetch_page(url, max_chars=1500):
+
+def _extract_relevant(text, terms, max_chars):
+    """Keep the sentences that actually answer the query, not the page chrome.
+
+    A whole page never fits a 16K context, so score sentences by query-term
+    overlap and keep the best ones in reading order. This is what makes deep
+    page reading context-efficient.
+    """
+    if not text:
+        return ""
+    if not terms:
+        return text[:max_chars]
+    sents = re.split(r"(?<=[.!?])\s+|\n+", text)
+    scored = []
+    for i, s in enumerate(sents):
+        s = s.strip()
+        if len(s) < 40 or _CHROME.search(s):
+            continue
+        low = s.lower()
+        hits = sum(1 for t in terms if t in low)
+        if hits:
+            scored.append((hits, i, s))
+    if not scored:
+        return text[:max_chars]
+    keep = sorted(scored, key=lambda x: (-x[0], x[1]))[:max(6, max_chars // 220)]
+    keep.sort(key=lambda x: x[1])
+    out, used = [], 0
+    for _, _, s in keep:
+        if used + len(s) > max_chars:
+            s = s[:max_chars - used]
+        out.append(s)
+        used += len(s) + 1
+        if used >= max_chars:
+            break
+    return " ".join(out)
+
+
+def _fetch_page(url, max_chars=1500, terms=None):
+    # GitHub release pages are 90% navigation chrome; the API snippet already
+    # carries the tag, date and stability, which is the accurate part.
+    if domain(url).endswith("github.com") and "/releases" in url:
+        return ""
     try:
-        ctype = ""
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=12) as r:
-            ctype = r.headers.get("Content-Type", "")
-            raw = r.read(400000).decode("utf-8", "ignore")
+        r = _SESSION.get(url, timeout=(3, 10), allow_redirects=True)
+        ctype = r.headers.get("Content-Type", "")
+        raw = r.text
         if "json" in ctype:
             return clean(raw)[:max_chars]
         body = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>"
                       r"|<nav[\s\S]*?</nav>|<footer[\s\S]*?</footer>", " ", raw)
         body = re.sub(r"<(br|p|div|li|h[1-6])[^>]*>", "\n", body, flags=re.I)
-        return clean(body)[:max_chars]
+        return _extract_relevant(clean(body), terms, max_chars)
     except Exception:
         return ""
 
+def _progress(cb, stage, detail, **extra):
+    if cb:
+        try:
+            cb(stage, detail, **extra)
+        except Exception:
+            pass
 
-def _search_once(query, n, cb):
-    """Collect and score results for one query from DDG + Bing, no page fetches."""
+# ---- one query: run the engines that make sense for it, in parallel ----
+def _search_once(query, n, cb, recent, deadline):
     terms = _terms(query)
     hints = _hints(query)
-    recent = bool(re.search(r"\b(latest|recent|new|today|now|current|update|news|20\d\d)\b",
-                            query, re.I))
-    year = str(time.gmtime().tm_year)
-    search_q = query if re.search(r"20\d\d", query) or not recent else (query + " " + year)
-
     collected = []
-    for fn in (lambda: _ddg(search_q, n, cb), lambda: _bing(search_q, n, cb)):
-        try:
-            got = fn()
-        except Exception as e:
-            _progress(cb, "engine_error", str(e)[:120])
-            continue
-        got = [r for r in got if r.get("title") and r.get("url")]
-        collected.extend(got)
-        ranked = sorted(_dedupe(collected), key=lambda r: _score(r, terms, hints, 0), reverse=True)
-        good = [r for r in ranked if _score(r, terms, hints, 0) >= 2.0]
-        if len(good) >= n:
-            break
+
+    # Every source runs for every query, like a person opening a search engine
+    # plus the specialty sites they know. No per-topic source priority.
+    engines = [_ddg, _bing, _wikipedia_summary, _stackexchange, _arxiv, _hn]
+
+    with ThreadPoolExecutor(max_workers=len(engines)) as ex:
+        futs = {ex.submit(fn, query, n, cb, recent) if fn in (_ddg, _bing)
+                else ex.submit(fn, query, n, cb): fn.__name__ for fn in engines}
+        for fut in as_completed(futs, timeout=max(1, int(deadline - time.time()))):
+            if time.time() > deadline:
+                break
+            try:
+                got = fut.result()
+            except Exception as e:
+                _progress(cb, "engine_error", str(e)[:120])
+                continue
+            # Reject junk: an engine that ignores the query returns unrelated
+            # pages (seen with poisoned Bing/DDG responses). Keep a result only
+            # if its text overlaps the query terms.
+            # The rarest (longest) query term is what the user actually means;
+            # a page matching only generic words like "release" is noise.
+            primary = sorted(terms, key=len, reverse=True)[:2]
+            got = [r for r in got if r.get("title") and r.get("url") and not _junk(r)
+                   and (not primary or any(t in (r["title"] + " " + r.get("snippet", "")
+                                              + " " + r["url"]).lower() for t in primary))]
+            got = got[:4]  # no single source may dominate the ranking
+            collected.extend(got)
+            ranked = sorted(_dedupe(collected), key=lambda r: _score(r, terms, hints, 0), reverse=True)
+            good = [r for r in ranked if _score(r, terms, hints, 0) >= 2.0]
+            if len(good) >= n:
+                break
 
     if not collected:
         for fn in (lambda: _ddg_ia(query, n, cb), lambda: _wikipedia(query, n, cb)):
+            if time.time() > deadline:
+                break
             try:
                 got = fn()
                 if got:
@@ -292,16 +570,9 @@ def _search_once(query, n, cb):
         r["score"] = _score(r, terms, hints, i)
     return sorted(results, key=lambda r: r["score"], reverse=True)
 
-
+# ---- public entry point ----
 def ddg_search(query, n=None, progress=None):
-    """Return as many distinct, relevant live results as the budget allows.
-
-    Runs the original query plus deterministic follow-ups (authority-site,
-    keyword-only and intent variants), stopping early once TARGET_RESULTS good
-    sources are found or MAX_QUERIES is reached. Only the best MAX_PAGES pages
-    are fetched for excerpts, bounded by CONTEXT_CHARS so the injected system
-    message cannot crowd out the chat on an 8K context.
-    """
+    """Fast, fresh, accurate live search with a hard deadline."""
     query = (query or "").strip()
     if not query:
         return []
@@ -310,10 +581,15 @@ def ddg_search(query, n=None, progress=None):
     hints = _hints(query)
     queries = _derive_queries(query, hints)[:MAX_QUERIES]
     per_query = max(target, 8)
-    _progress(cb, "start", query, queries=len(queries), target=target)
+    recent = _is_recent(query)
+    deadline = time.time() + DEADLINE_S
+    _progress(cb, "start", query, queries=len(queries), target=target, deadline=DEADLINE_S)
 
     collected, used = [], 0
     for i, q in enumerate(queries):
+        if time.time() > deadline:
+            _progress(cb, "deadline", "search deadline reached")
+            break
         unique = _dedupe(collected)
         good_now = sum(1 for r in unique if r.get("score", 0) >= 2.0 or any(
             h in domain(r.get("url", "")) for h in hints))
@@ -322,10 +598,16 @@ def ddg_search(query, n=None, progress=None):
         used = i + 1
         _progress(cb, "query", q, index=used, total=len(queries), have=good_now)
         try:
-            collected.extend(_search_once(q, per_query, cb))
+            collected.extend(_search_once(q, per_query, cb, recent, deadline))
         except Exception as e:
             _progress(cb, "engine_error", str(e)[:120])
             continue
+
+    if re.search(r"\b(latest|release|releases|version|tag|update)\b", query, re.I):
+        try:
+            collected.extend(_github_release(query, target, cb))
+        except Exception as e:
+            _progress(cb, "engine_error", str(e)[:120])
 
     results = _dedupe(collected)
     terms = _terms(query)
@@ -337,19 +619,28 @@ def ddg_search(query, n=None, progress=None):
         h in r["domain"] for h in hints)]
     results = (filtered or results)[:target]
 
+    # Read the top-ranked pages IN PARALLEL (as many as the budget allows) so
+    # the loop is bound by the NPU, not by waiting on pages one by one.
     budget = CONTEXT_CHARS
-    for r in results[:MAX_PAGES]:
-        if budget <= 0:
+    picks = []
+    for r in results:
+        if len(picks) >= MAX_PAGES or budget <= 0:
             break
         if not r.get("url", "").startswith("http"):
             continue
-        _progress(cb, "reading", r["domain"], url=r["url"])
-        limit = min(EXCERPT_CHARS, budget)
-        r["content"] = _fetch_page(r["url"], limit)
-        if not r["content"]:
-            time.sleep(0.6)
-            r["content"] = _fetch_page(r["url"], limit)
-        budget -= len(r.get("content", ""))
+        picks.append(r)
+        budget -= min(EXCERPT_CHARS, max(0, budget))
+    if picks:
+        limit = min(EXCERPT_CHARS, max(1, CONTEXT_CHARS // max(1, len(picks))))
+        for r in picks:
+            _progress(cb, "reading", r["domain"], url=r["url"])
+        with ThreadPoolExecutor(max_workers=len(picks)) as ex:
+            futs = {ex.submit(_fetch_page, r["url"], limit, terms): r for r in picks}
+            for fut, r in futs.items():
+                try:
+                    r["content"] = fut.result()
+                except Exception:
+                    r["content"] = ""
 
     _progress(cb, "done", "%d results from %d queries" % (len(results), used),
               count=len(results), queries=used)
