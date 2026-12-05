@@ -1,0 +1,40 @@
+name: Build desktop keeper APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build keeper APK
+        run: gradle -p android :desktop-keeper:assembleDebug --no-daemon
+
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK=android/desktop-keeper/build/outputs/apk/debug/desktop-keeper-debug.apk
+          ls -lh "$APK"
+          TAG=desktop-keeper-v1
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" "$APK" \
+            --title "Desktop keeper (invisible freeform keepalive)" \
+            --notes "Install on crDroid, then enable the boot hook described in the README. Keeps desktop mode alive when the last app closes; does not intercept the official exit shortcut."
