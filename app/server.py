@@ -69,10 +69,16 @@ RESEARCH_FINAL = (
 )
 
 SUMMARY_PROMPT = (
-    "You are a lossless conversation summarizer. Given a transcript of a chat, "
-    "produce a concise bullet summary that preserves ALL technical details: exact "
-    "commands, file paths, numbers, error messages, decisions, and open questions. "
-    "Do not invent or omit facts. Output only the bullet summary, no preamble."
+    "You are a lossless state compressor. Rewrite the transcript as terse 'key: value' "
+    "lines. ABSOLUTELY EVERY fact must survive, in the shortest form:\n"
+    "- every number verbatim: versions, ports, PIDs, sizes, RAM/tokens/temperatures, "
+    "t/s rates, dates, counts, commit hashes, line numbers, thresholds\n"
+    "- every conclusion and decision, with status: DONE / FAILED / OPEN\n"
+    "- exact file paths, commands, flags, error strings, model/device names\n"
+    "- what is being worked on now and the next action\n"
+    "Rules: no prose, no filler, no repetition; one fact per line; merge duplicates "
+    "only if identical; NEVER invent, round, or approximate a number; if unsure, "
+    "quote it verbatim from the transcript. Output only the lines."
 )
 
 
