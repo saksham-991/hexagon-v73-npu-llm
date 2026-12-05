@@ -41,6 +41,33 @@ SYSTEM_PROMPT = (
     "accurately. For technical questions give exact commands and numbers. Never invent commands."
 )
 
+# Prefixes that mean the model is calling a tool instead of answering.
+TOOL_MARKERS = ("<tool_call>", "<|tool_call|>", "<function=")
+
+SEARCH_HINT = (
+    "Use the search results above as your source for any current or factual claim. "
+    "Cite sources as [n]. If the results do not contain the answer, say so. "
+    "Never rely on memorised information for recent facts. "
+    "The search is already done: do not call any tool or emit tool_call syntax, "
+    "answer in plain text."
+)
+
+RESEARCH_PROMPT = (
+    "You are a research agent running locally on a tablet NPU. The Search tool is "
+    "available: call it with a short, specific query and the server will search the "
+    "live web, read the best pages, and return evidence. Search as many times as you "
+    "need - once is enough if the evidence already answers the question. When you have "
+    "enough evidence, stop searching and write the final answer with [n] citations. "
+    "Never invent facts that are not in the evidence."
+)
+
+RESEARCH_FINAL = (
+    "Search is now DISABLED. Answer the question using ONLY the evidence below. "
+    "Start with the direct answer in one sentence (exact version/date/number when "
+    "asked), then at most two sentences of context, with [n] citations. "
+    "Never quote page navigation or boilerplate. Do not call any tool."
+)
+
 SUMMARY_PROMPT = (
     "You are a lossless conversation summarizer. Given a transcript of a chat, "
     "produce a concise bullet summary that preserves ALL technical details: exact "
@@ -466,6 +493,175 @@ class Handler(BaseHTTPRequestHandler):
             self._think_state = "think" if marker == THINK else "content"
         return out
 
+    def _compact(self, messages):
+        """Keep the conversation inside CTX. Never raises, never overflows."""
+        used = count_tokens("\n".join(m["content"] for m in messages))
+        self._sse({"type": "usage", "tokens": used, "ctx": CTX})
+        if (used * 1.10) <= int(CTX * SUMMARY_RATIO) or len(messages) <= 2:
+            return messages, used
+        try:
+            summary = summarize(messages[:-1])
+            self._sse({"type": "summary", "text": summary})
+            messages = [
+                {"role": "system", "content": "Lossless summary of the earlier conversation "
+                                            "(all technical details preserved):\n\n" + summary},
+                messages[-1],
+            ]
+        except Exception as e:
+            self._sse({"type": "summary_error", "error": str(e)})
+            # Never die at the context wall: keep head + last message instead.
+            head = [messages[0]] if messages[0].get("role") == "system" else []
+            messages = head + [messages[-1]]
+        used = count_tokens("\n".join(m["content"] for m in messages))
+        self._sse({"type": "usage", "tokens": used, "ctx": CTX})
+        return messages, used
+
+    @staticmethod
+    def _tool_query(buf):
+        m = (re.search(r"<parameter=query>\s*(.*?)\s*</parameter>", buf, re.S)
+             or re.search(r"<parameter=query>\s*(.*?)$", buf, re.S)
+             or re.search(r'"query"\s*:\s*"([^"]+)"', buf))
+        return m.group(1).strip()[:200] if m else ""
+
+    @staticmethod
+    def _ledger_block(ledger):
+        if not ledger:
+            return ""
+        parts = []
+        for i, e in enumerate(ledger):
+            p = (f"[{i+1}] {e['title']}\n{e['url']}\nSource: {e['domain']}\n"
+                 f"{e['snippet'][:220]}")
+            if e.get("content"):
+                p += "\nExcerpt: " + e["content"][:600]
+            parts.append(p)
+        return ("EVIDENCE COLLECTED SO FAR (search again only if it is insufficient):\n\n"
+                + "\n\n".join(parts))
+
+    def _research(self, question, messages, think, body):
+        """Search -> read -> decide loop driven by the model's own tool calls.
+
+        There is no fixed number of searches: the loop ends when the model
+        answers, or when three rounds in a row add no new evidence. The
+        ledger is token-capped so a 16K context never overflows.
+        """
+        messages, _ = self._compact(messages)
+        ledger, seen = [], set()
+        max_rounds = int(os.environ.get("SEARCH_MAX_ROUNDS", "0"))  # 0 = no hard cap
+        max_chars = int(os.environ.get("SEARCH_LEDGER_CHARS", "7000"))
+        no_progress, rounds = 0, 0
+        seed = question
+        started = time.time()
+
+        def _sp(stage, detail, **extra):
+            self._sse({"type": "search_status", "stage": stage, "detail": detail,
+                       "elapsed": round(time.time() - started, 2), **extra})
+
+        while True:
+            rounds += 1
+            if max_rounds and rounds > max_rounds:
+                break
+            block = self._ledger_block(ledger)
+            msgs = ([{"role": "system", "content": RESEARCH_PROMPT}] +
+                    ([{"role": "system", "content": block}] if block else []) + messages)
+            used = count_tokens("\n".join(m["content"] for m in msgs))
+            self._sse({"type": "usage", "tokens": used, "ctx": CTX})
+            if used > CTX - 512:
+                messages, _ = self._compact(messages)
+                continue
+            payload = {
+                "messages": msgs,
+                "stream": False,
+                "max_tokens": min(768, max(128, CTX - used - 96)),
+                "temperature": float(body.get("temperature", 0.3)),
+                "top_p": 0.9,
+                "repeat_penalty": 1.08,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            try:
+                out = llama_json("/v1/chat/completions", payload)
+            except Exception as e:
+                self._sse({"type": "error", "error": "model call failed: %s" % e})
+                return
+            text = ((out.get("choices") or [{}])[0].get("message") or {}).get("content", "") or ""
+            is_tool = (any(mk in text for mk in TOOL_MARKERS)
+                       or text.lstrip().startswith("<function="))
+            if is_tool and not self._tool_query(text):
+                # Invented tool name or missing query: correct it and retry.
+                ledger.append({"title": "tool error", "url": "", "domain": "server",
+                               "snippet": "Unknown tool call. Only Search is available, e.g. "
+                                          "<tool_call><function=Search><parameter=query>"
+                                          "termux latest release</parameter></function></tool_call>",
+                               "content": ""})
+                no_progress += 1
+                if no_progress >= 3:
+                    break
+                continue
+            q2 = self._tool_query(text) if is_tool else ""
+            if not q2:
+                # Final answer: stream it out and stop.
+                for kind, t in self._split_think(text):
+                    if t:
+                        self._sse({"type": kind, "text": t})
+                return
+            seed = ""
+            _sp("model_query", q2)
+            try:
+                results = ddg_search(q2, progress=_sp)
+            except Exception as e:
+                results = []
+                _sp("engine_error", str(e)[:120])
+            new = [r for r in results if r.get("url") and r["url"] not in seen]
+            for r in new:
+                seen.add(r["url"])
+            if new:
+                self._sse({"type": "search", "count": len(new), "query": q2,
+                           "results": [{"title": r.get("title", ""), "url": r.get("url", ""),
+                                        "domain": r.get("domain", ""), "snippet": r.get("snippet", "")}
+                                       for r in new]})
+                for r in new[:4]:
+                    ledger.append({"title": r.get("title", "")[:120], "url": r.get("url", ""),
+                                   "domain": r.get("domain", ""),
+                                   "snippet": r.get("snippet", ""),
+                                   "content": r.get("content", "")})
+                def _size(e):
+                    return (len(e["title"]) + len(e["url"]) + len(e["snippet"])
+                            + len(e.get("content", "")) + 60)
+                while len(ledger) > 3 and sum(_size(e) for e in ledger) > max_chars:
+                    ledger.pop(0)
+                no_progress = 0
+            else:
+                self._sse({"type": "search", "count": 0, "query": q2})
+                ledger.append({"title": "no results", "url": "",
+                               "domain": "search",
+                               "snippet": f"Search for '{q2}' returned no new sources. "
+                                          "Try different or simpler words.",
+                               "content": ""})
+                no_progress += 1
+            if no_progress >= 3:
+                break
+
+        # Out of rounds / no progress: force a final answer from the evidence.
+        block = self._ledger_block(ledger)
+        msgs = ([{"role": "system", "content": RESEARCH_FINAL}] +
+                ([{"role": "system", "content": block}] if block else []) + messages)
+        used = count_tokens("\n".join(m["content"] for m in msgs))
+        payload = {
+            "messages": msgs,
+            "stream": False,
+            "max_tokens": min(768, max(128, CTX - used - 96)),
+            "temperature": 0.3,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        try:
+            out = llama_json("/v1/chat/completions", payload)
+            text = ((out.get("choices") or [{}])[0].get("message") or {}).get("content", "") or ""
+            for kind, t in self._split_think(text):
+                if t:
+                    self._sse({"type": kind, "text": t})
+        except Exception as e:
+            self._sse({"type": "error", "error": str(e)})
+        return
+
     def chat(self, body):
         messages = [{"role": m["role"], "content": m["content"]} for m in body.get("messages", [])]
         if not messages:
@@ -517,54 +713,12 @@ class Handler(BaseHTTPRequestHandler):
                 BLOB_STATE["ts"] = time.time()
         if use_search or re.match(r"(?i)^\s*search\b", last_user):
             q = re.sub(r"(?i)^\s*search[:\s]*", "", last_user).strip() or last_user
-            search_started = time.time()
-
-            def _sprogress(stage, detail, **extra):
-                self._sse({"type": "search_status", "stage": stage, "detail": detail,
-                           "query": q, "elapsed": round(time.time() - search_started, 2), **extra})
-
-            # search module emits its own "start" event with the query
-            try:
-                results = ddg_search(q, progress=_sprogress)
-            except Exception as e:
-                results = []
-                self._sse({"type": "search", "count": 0, "query": q, "error": str(e)})
-            if results:
-                self._sse({"type": "search", "count": len(results), "query": q,
-                           "results": [{"title": r.get("title", ""), "url": r.get("url", ""),
-                                        "domain": r.get("domain", ""), "snippet": r.get("snippet", "")}
-                                       for r in results]})
-                now = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
-                parts = []
-                for i, r in enumerate(results):
-                    p = f"[{i+1}] {r['title']}\n{r['url']}\nSource: {r.get('domain', '')}\n{r['snippet']}"
-                    if r.get("content"):
-                        p += "\nExcerpt: " + r["content"][:1500]
-                    parts.append(p)
-                block = (f"LIVE WEB SEARCH RESULTS for '{q}' (retrieved {now}). "
-                         "These are current pages fetched from the internet.\n\n" + "\n\n".join(parts))
-                messages.insert(0, {"role": "system", "content": block})
-                messages.insert(1, {"role": "system", "content": (
-                    "Use the search results above as your source for any current or factual claim. "
-                    "Cite sources as [n]. If the results do not contain the answer, say so. "
-                    "Never rely on memorised information for recent facts.")})
+            self._research(q, messages, think, body)
+            self._sse({"type": "done"})
+            return
 
         # context accounting: compact early with a safety margin for template overhead
-        total_text = "\n".join(m["content"] for m in messages)
-        used = count_tokens(total_text)
-        self._sse({"type": "usage", "tokens": used, "ctx": CTX})
-        if (used * 1.15) > int(CTX * SUMMARY_RATIO) and len(messages) > 2:
-            try:
-                summary = summarize(messages[:-1])
-                self._sse({"type": "summary", "text": summary})
-                messages = [
-                    {"role": "system", "content": "Lossless summary of the earlier conversation (all technical details preserved):\n\n" + summary},
-                    messages[-1],
-                ]
-                total_text = "\n".join(m["content"] for m in messages)
-                used = count_tokens(total_text)
-            except Exception as e:
-                self._sse({"type": "summary_error", "error": str(e)})
+        messages, used = self._compact(messages)
 
         _req_max = int(body.get("max_tokens", 2048))
         _req_max = min(_req_max, max(64, CTX - used - 64))
@@ -581,37 +735,64 @@ class Handler(BaseHTTPRequestHandler):
         # reasoning_content in streaming mode, which is why this used to do a
         # non-streaming call; b12905+ streams it correctly, so the UI can show
         # reasoning live from the first token instead of after the answer.
-        req = urllib.request.Request(
-            LLAMA + "/v1/chat/completions",
-            data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=900) as r:
-            for raw in r:
-                LAST_ACTIVITY[0] = time.time()
-                line = raw.decode("utf-8", "ignore").strip()
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    ev = json.loads(data)
-                except Exception:
-                    continue
-                ch = (ev.get("choices") or [{}])[0]
-                d = ch.get("delta") or {}
-                rc = d.get("reasoning_content")
-                if rc:
-                    self._sse({"type": "reasoning", "text": rc})
-                c = d.get("content")
-                if c:
+        def _stream(payload, guard):
+            """Proxy one completion. With guard=True, a leading tool call is
+            suppressed instead of shown: returns (tool_mode, tool_buffer)."""
+            req = urllib.request.Request(
+                LLAMA + "/v1/chat/completions",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            self._think_buf = ""
+            self._think_state = "content"
+            buf, tool_mode = "", False
+            with urllib.request.urlopen(req, timeout=900) as r:
+                for raw in r:
+                    LAST_ACTIVITY[0] = time.time()
+                    line = raw.decode("utf-8", "ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data)
+                    except Exception:
+                        continue
+                    ch = (ev.get("choices") or [{}])[0]
+                    d = ch.get("delta") or {}
+                    rc = d.get("reasoning_content")
+                    if rc:
+                        self._sse({"type": "reasoning", "text": rc})
+                    c = d.get("content")
+                    if not c:
+                        continue
+                    if tool_mode:
+                        buf += c
+                        continue
+                    if guard:
+                        buf += c
+                        s = buf.lstrip()
+                        if any(s.startswith(m) for m in TOOL_MARKERS):
+                            tool_mode = True
+                            continue
+                        if any(m.startswith(s) for m in TOOL_MARKERS):
+                            continue  # could still become a tool call
+                        guard = False
+                        text, buf = buf, ""
+                        for kind, t in self._split_think(text):
+                            self._sse({"type": kind, "text": t})
+                        continue
                     for kind, text in self._split_think(c):
                         self._sse({"type": kind, "text": text})
-        if self._think_buf:
-            kind = "reasoning" if self._think_state == "think" else "content"
-            self._sse({"type": kind, "text": self._think_buf})
+            if self._think_buf and not tool_mode:
+                kind = "reasoning" if self._think_state == "think" else "content"
+                self._sse({"type": kind, "text": self._think_buf})
+                self._think_buf = ""
+            return tool_mode, buf
+
+        _stream(payload, guard=False)
         self._sse({"type": "done"})
 
 
