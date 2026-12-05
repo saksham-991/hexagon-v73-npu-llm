@@ -8,7 +8,7 @@
 
         <!--
           Exported so a root boot hook can start it with:
-          am start-activity --windowingMode 5 -n com.pad7.desktopkeeper/.KeeperActivity
+          am start-activity with windowingMode 5 and component com.pad7.desktopkeeper/.KeeperActivity
           A transparent, non-touchable freeform task keeps WM Shell from
           treating the last user app close as a desktop-mode exit. The
           official Ctrl+Window+Up shortcut still exits desktop mode normally.
