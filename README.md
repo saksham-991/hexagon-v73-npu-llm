@@ -141,6 +141,22 @@ token-capped evidence ledger. It stops when the model can answer or after
 three rounds without new evidence. Compaction is token-based with a fixed
 reserve, so it cannot overflow the context it is rescuing.
 
+### Enabling real Google search
+
+Scraped engines are unreliable from mobile IPs. Any of these keys turns on a
+real Google-ranked source (kept out of git, in the environment or in
+`~/npu-runtime/search.env`):
+
+```bash
+# Gemini grounding (Google AI Studio key)
+GEMINI_API_KEY=...
+# or the canonical Custom Search JSON API
+GOOGLE_CSE_API_KEY=... GOOGLE_CSE_ID=...
+```
+
+Without a key the search still works through the remaining sources
+(DuckDuckGo, Bing, Wikipedia, StackExchange, arXiv, Hacker News, GitHub).
+
 ## Troubleshooting
 
 - Engine stays red: `cat "$HOME/npu-runtime/server.log"`; check

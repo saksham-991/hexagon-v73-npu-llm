@@ -14,6 +14,29 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
+def _load_env_files():
+    """Optional local key files, kept out of git. Real env vars win."""
+    for path in ("~/npu-runtime/search.env", "~/claude-grun/search.env"):
+        try:
+            with open(os.path.expanduser(path)) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+        except OSError:
+            pass
+
+
+_load_env_files()
+
+# Real Google search needs a key. Either the Custom Search JSON API
+# (GOOGLE_CSE_API_KEY + GOOGLE_CSE_ID) or Gemini grounding (GEMINI_API_KEY).
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+GEMINI_SEARCH_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "gemini-3.5-flash")
+CSE_KEY = os.environ.get("GOOGLE_CSE_API_KEY") or ""
+CSE_ID = os.environ.get("GOOGLE_CSE_ID") or ""
+
 # ---- tunables (env overrides) ----
 TARGET_RESULTS = int(os.environ.get("SEARCH_TARGET_RESULTS", "12"))
 MAX_QUERIES    = int(os.environ.get("SEARCH_MAX_QUERIES", "10"))
@@ -80,6 +103,7 @@ def _ddg(query, n, cb, recent=False):
                "snippet": clean(snips[i])[:320] if i < len(snips) else ""}
         if rec["title"].startswith("DuckDuckGo"):
             continue
+        rec["engine_rank"] = len(out)
         out.append(rec)
     if not out:
         # DDG serves an anti-bot "anomaly" page to the html endpoint often;
@@ -133,8 +157,22 @@ def _bing(query, n, cb, recent=False):
             continue
         sn = (re.search(r'<p[^>]*class="b_lineclamp[^"]*"[^>]*>(.*?)</p>', blk, re.S)
               or re.search(r'<p[^>]*>(.*?)</p>', blk, re.S))
-        out.append({"title": clean(m.group(1)), "url": html.unescape(links[-1]),
-                    "snippet": clean(sn.group(1))[:320] if sn else ""})
+        u = html.unescape(links[-1])
+        if "/ck/a" in u:
+            try:
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+                v = (q.get("u") or [""])[0]
+                if v.startswith("a1"):
+                    import base64
+                    raw = v[2:] + "=" * (-len(v[2:]) % 4)
+                    u = base64.urlsafe_b64decode(raw).decode("utf-8", "replace")
+            except Exception:
+                u = ""
+        if not u.startswith("http"):
+            continue
+        out.append({"title": clean(m.group(1)), "url": u,
+                    "snippet": clean(sn.group(1))[:320] if sn else "",
+                    "engine_rank": len(out)})
     _progress(cb, "engine_done", "Bing", count=len(out))
     return out
 
@@ -202,16 +240,23 @@ def _wikipedia_summary(query, n, cb):
     """Wikipedia REST summary works even when the search API is rate limited."""
     _progress(cb, "engine", "Wikipedia")
     out = []
-    title = query.strip().replace(" ", "_")[:80]
-    try:
-        d = json.loads(_get("https://en.wikipedia.org/api/rest_v1/page/summary/"
-                            + urllib.parse.quote(title), timeout=(3, 8)))
-        if d.get("extract"):
-            out.append({"title": d.get("title", title), "url": d.get("content_urls", {}).get(
-                "desktop", {}).get("page", "https://en.wikipedia.org/wiki/" + title),
-                "snippet": d["extract"][:400]})
-    except Exception:
-        pass
+    # A question is not an article title: try the whole query, then the
+    # longest keyword ("Who created GitHub?" -> "GitHub").
+    terms = sorted(_terms(query), key=len, reverse=True)
+    for cand in [query.strip()] + terms[:2]:
+        title = cand.replace(" ", "_")[:80]
+        if not title:
+            continue
+        try:
+            d = json.loads(_get("https://en.wikipedia.org/api/rest_v1/page/summary/"
+                                + urllib.parse.quote(title), timeout=(3, 8)))
+            if d.get("extract") and d.get("type") != "disambiguation":
+                out.append({"title": d.get("title", title), "url": d.get("content_urls", {}).get(
+                    "desktop", {}).get("page", "https://en.wikipedia.org/wiki/" + title),
+                    "snippet": d["extract"][:400]})
+                break
+        except Exception:
+            continue
     _progress(cb, "engine_done", "Wikipedia", count=len(out))
     return out
 
@@ -246,6 +291,54 @@ def _wikipedia(query, n, cb):
                     "snippet": clean(hit.get("snippet", ""))[:400]})
     _progress(cb, "engine_done", "Wikipedia", count=len(out))
     return out
+
+def _google_cse(query, n, cb):
+    """Google Programmable Search (the canonical Google results API)."""
+    if not (CSE_KEY and CSE_ID):
+        return []
+    _progress(cb, "engine", "Google")
+    url = ("https://www.googleapis.com/customsearch/v1?key=" + urllib.parse.quote(CSE_KEY)
+           + "&cx=" + urllib.parse.quote(CSE_ID) + "&q=" + urllib.parse.quote_plus(query)
+           + "&num=%d" % max(1, min(n, 10)))
+    out = []
+    try:
+        d = json.loads(_get(url, timeout=(3, 10)))
+        for i, it in enumerate(d.get("items", [])[:n]):
+            out.append({"title": it.get("title", ""), "url": it.get("link", ""),
+                        "snippet": it.get("snippet", ""), "engine_rank": i})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "Google", count=len(out))
+    return out
+
+
+def _gemini_google(query, n, cb):
+    """Google-ranked results via Gemini's Google Search grounding."""
+    if not GEMINI_KEY:
+        return []
+    _progress(cb, "engine", "Google (grounding)")
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+           + GEMINI_SEARCH_MODEL + ":generateContent?key=" + urllib.parse.quote(GEMINI_KEY))
+    payload = {"contents": [{"parts": [{"text": query}]}],
+               "tools": [{"google_search": {}}]}
+    out = []
+    try:
+        r = _SESSION.post(url, json=payload, timeout=(3, 25))
+        d = r.json()
+        cand = (d.get("candidates") or [{}])[0]
+        text = "".join(p.get("text", "") for p in (cand.get("content", {}).get("parts") or []))
+        chunks = ((cand.get("groundingMetadata") or {}).get("groundingChunks") or [])
+        for i, ch in enumerate(chunks[:n]):
+            w = ch.get("web") or {}
+            if not w.get("uri"):
+                continue
+            out.append({"title": w.get("title") or w["uri"], "url": w["uri"],
+                        "snippet": text[:220] if i == 0 else "", "engine_rank": i})
+    except Exception:
+        pass
+    _progress(cb, "engine_done", "Google (grounding)", count=len(out))
+    return out
+
 
 # ---- query analysis & ranking (unchanged logic) ----
 STOP = set("a an the and or of to in for on with is are was were be been being "
@@ -385,8 +478,6 @@ def _derive_queries(query, hints):
     recent = _is_recent(query)
     if recent and not re.search(r"20\d\d", query):
         queries.append(kw + " " + year)
-    for h in _hint_order(hints)[:2]:
-        queries.append("site:%s %s" % (h, kw))
     terms = sorted(_terms(query), key=lambda w: (-len(w), w))[:6]
     if len(terms) >= 2:
         queries.append(" ".join(terms))
@@ -408,18 +499,15 @@ def _derive_queries(query, hints):
     return out
 
 def _score(rec, terms, hints, index):
+    """Rank by the search engine's own order (engine_rank), using term overlap
+    only as a relevance signal. No site hints, no authority whitelist: the
+    engine already ranked the web, we just keep its order."""
     text = (rec.get("title", "") + " " + rec.get("snippet", "") + " " + rec.get("url", "")).lower()
-    hits = sum(1 for t in terms if t in text)
-    overlap = hits / max(1, len(terms))
-    d = domain(rec.get("url", ""))
-    s = overlap * 6 + max(0, 1.2 - index * 0.12)
-    if any(d == h or d.endswith("." + h) for h in hints):
-        s += 4
-    if any(d == a or d.endswith("." + a) for a in AUTHORITY):
-        s += 1.5
-    if re.search(r"\b(202[4-9]|latest|new|update|release)\b", text, re.I):
-        s += 0.8
-    return round(s, 3)
+    rank = rec.get("engine_rank", index)
+    base = max(0.0, 4.0 - rank * 0.4)          # the engine's own order
+    # Specific terms matter more: "termux" beats a dictionary hit on "release".
+    rel = sum(len(t) / 5.0 for t in terms if t in text)
+    return round(base + rel, 3)
 
 _JUNK_DOMAINS = ("bing.com", "duckduckgo.com", "google.com", "search.yahoo.com",
                  "r.search.yahoo.com")
@@ -523,7 +611,8 @@ def _search_once(query, n, cb, recent, deadline):
 
     # Every source runs for every query, like a person opening a search engine
     # plus the specialty sites they know. No per-topic source priority.
-    engines = [_ddg, _bing, _wikipedia_summary, _stackexchange, _arxiv, _hn]
+    engines = [_google_cse, _gemini_google, _ddg, _bing, _wikipedia_summary,
+               _stackexchange, _arxiv, _hn]
 
     with ThreadPoolExecutor(max_workers=len(engines)) as ex:
         futs = {ex.submit(fn, query, n, cb, recent) if fn in (_ddg, _bing)
