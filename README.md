@@ -154,6 +154,8 @@ works through the keyless sources.
 
 ### Keys
 
+Step-by-step guide: [docs/SEARCH.md](docs/SEARCH.md).
+
 Keys are read from the environment, or from a local file that stays out of
 git: `~/npu-runtime/search.env` (mode 600), one `KEY=value` per line. Real
 environment variables win over the file.

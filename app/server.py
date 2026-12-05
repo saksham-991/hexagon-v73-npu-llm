@@ -339,6 +339,17 @@ def llama_health():
         return False
 
 
+def search_status():
+    """Which search providers are configured (never the keys themselves)."""
+    try:
+        import search as _s
+        return {"exa": bool(_s.EXA_KEY), "gemini": bool(_s.GEMINI_KEY),
+                "google_cse": bool(_s.CSE_KEY and _s.CSE_ID),
+                "keys_file": os.path.isfile(os.path.expanduser("~/npu-runtime/search.env"))}
+    except Exception:
+        return {}
+
+
 def count_tokens(text):
     try:
         r = llama_json("/tokenize", {"content": text}, timeout=60)
@@ -399,7 +410,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/health":
             models = _models()
             active = next((m["name"] for m in models if m["active"]), "")
-            return self._send(200, json.dumps({"llama": llama_health(), "ctx": CTX, "model": active}))
+            return self._send(200, json.dumps({"llama": llama_health(), "ctx": CTX,
+                                              "model": active, "search": search_status()}))
         if self.path == "/api/models":
             return self._send(200, json.dumps({"models": _models()}))
         if self.path.startswith("/api/search"):
