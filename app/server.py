@@ -354,10 +354,15 @@ from search import ddg_search
 
 def summarize(messages):
     transcript = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
+    # The summary request itself must fit in CTX: input + output + template
+    # margin. Budget in tokens (chars ~= tokens*3 for English/code) so this
+    # can never overflow the window it is trying to rescue.
+    budget_tokens = max(512, CTX - SUMMARY_MAX_TOKENS - 768)
+    transcript = transcript[: max(2000, budget_tokens * 3)]
     payload = {
         "messages": [
             {"role": "system", "content": SUMMARY_PROMPT},
-            {"role": "user", "content": transcript[:16000]},
+            {"role": "user", "content": transcript},
         ],
         "max_tokens": SUMMARY_MAX_TOKENS,
         "temperature": 0.2,
@@ -494,10 +499,13 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def _compact(self, messages):
-        """Keep the conversation inside CTX. Never raises, never overflows."""
+        """Token-based compaction with a fixed reserve. Never raises, never
+        overflows: the reserve covers the summary request + the next answer,
+        so compaction cannot be triggered into a request that does not fit."""
         used = count_tokens("\n".join(m["content"] for m in messages))
         self._sse({"type": "usage", "tokens": used, "ctx": CTX})
-        if (used * 1.10) <= int(CTX * SUMMARY_RATIO) or len(messages) <= 2:
+        reserve = int(os.environ.get("COMPACT_RESERVE", "2048"))
+        if used <= CTX - reserve or len(messages) <= 2:
             return messages, used
         try:
             summary = summarize(messages[:-1])
@@ -513,6 +521,12 @@ class Handler(BaseHTTPRequestHandler):
             head = [messages[0]] if messages[0].get("role") == "system" else []
             messages = head + [messages[-1]]
         used = count_tokens("\n".join(m["content"] for m in messages))
+        if used > CTX - 512:
+            # Absolute floor: never leave an oversized prompt behind.
+            keep = messages[-1]
+            keep["content"] = keep["content"][: max(1000, (CTX - 1024) * 3)]
+            messages = [keep]
+            used = count_tokens(keep["content"])
         self._sse({"type": "usage", "tokens": used, "ctx": CTX})
         return messages, used
 
@@ -566,7 +580,9 @@ class Handler(BaseHTTPRequestHandler):
             used = count_tokens("\n".join(m["content"] for m in msgs))
             self._sse({"type": "usage", "tokens": used, "ctx": CTX})
             if used > CTX - 512:
-                messages, _ = self._compact(messages)
+                messages, new_used = self._compact(messages)
+                if new_used > CTX - 512:
+                    messages = messages[-1:]  # hard floor: guaranteed progress
                 continue
             payload = {
                 "messages": msgs,
