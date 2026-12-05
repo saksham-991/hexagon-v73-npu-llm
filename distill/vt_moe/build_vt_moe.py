@@ -28,7 +28,7 @@ import sys
 import numpy as np
 import torch
 from safetensors.torch import save_file
-from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig
+from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig
 
 
 def save_plain_tokenizer(tok, path):
@@ -108,7 +108,10 @@ def main():
 
     K = args.experts
     print(f"Loading dense model {args.model} ...")
-    dense = AutoModelForCausalLM.from_pretrained(
+    # Custom-code models declare their class via auto_map.AutoModel (DreamModel
+    # is not registered with AutoModelForCausalLM), plain Qwen2 is fine either way.
+    loader = AutoModel if args.trust_remote_code else AutoModelForCausalLM
+    dense = loader.from_pretrained(
         args.model, torch_dtype=torch.float16, low_cpu_mem_usage=True,
         trust_remote_code=args.trust_remote_code
     )
