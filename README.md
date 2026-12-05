@@ -252,34 +252,6 @@ still works too; both are listed in the picker.
 
 ---
 
-## DiffuCoder-7B domain experts (8 blobs, one loaded at a time)
-
-A full 7B Q4_0 checkpoint is ~4.6-4.8 GB and cannot fit a 2-3 GB pinned-NPU
-budget, and llama.cpp's native DiffuCoder diffusion sampler is CPU-only. This
-pack instead slices `apple/DiffuCoder-7B-Instruct` into **8 disjoint FFN expert
-blobs** (all 28 layers, shared attention/embeddings + one channel slice each),
-domain-tunes each blob on the matching `distill/seeds/<domain>.jsonl`, and
-quantizes to **Q4_0**. No layers are truncated. Each blob is ~1.4 GB, so only
-one is resident on HTP0 at a time and the other seven stay on UFS flash.
-
-```bash
-cd "$HOME/npu-llm"
-bash scripts/install-diffucoder-experts.sh
-nohup "$HOME/npu-runtime/scripts/start-ui.sh" >"$HOME/npu-runtime/ui.log" 2>&1 </dev/null &
-```
-
-Eight domains: `android`, `coding`, `english`, `linux`, `math`, `physics`,
-`swe`, `systems`. Routing is **fully automatic and sticky** (lexical keywords +
-the 360M embedding centroid router); the active expert stays loaded across
-follow-ups and is hot-swapped when the topic changes. The model dropdown still
-allows a manual override, and `GET /api/experts` reports the active domain.
-Set `EXPERT_AUTO=0` if you want the old confirm-before-switch popup.
-
-The 8 Q4_0 GGUFs are built by GitHub Actions (CPU-only, no GPU/Kaggle/root):
-`.github/workflows/build-diffucoder-experts.yml` publishes release
-`diffucoder-experts-v1` with the blobs and `domains.json`. Rerun that workflow
-to rebuild; the installer is idempotent and skips files already on disk.
-
 ## Daily use / manual control
 
 No-root (`$D=$HOME/npu-runtime`):

@@ -28,21 +28,7 @@ import sys
 import numpy as np
 import torch
 from safetensors.torch import save_file
-from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig
-
-
-def save_plain_tokenizer(tok, path):
-    """Drop custom-code hooks so the exported blobs load without HF remote code."""
-    tok.save_pretrained(path)
-    cfg = os.path.join(path, "tokenizer_config.json")
-    if os.path.isfile(cfg):
-        with open(cfg) as f:
-            d = json.load(f)
-        d.pop("auto_map", None)
-        if d.get("tokenizer_class") == "DreamTokenizer":
-            d["tokenizer_class"] = "Qwen2TokenizerFast"
-        with open(cfg, "w") as f:
-            json.dump(d, f, indent=2)
+from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2MoeConfig
 
 
 def cluster_channels(gate, k, size, seed=42):
@@ -102,40 +88,20 @@ def main():
     ap.add_argument("--gguf-out", default="out/blobs-gguf")
     ap.add_argument("--only-expert", type=int, default=-1)
     ap.add_argument("--layers", type=int, default=0, help="truncate to N layers (0 = all)")
-    ap.add_argument("--trust-remote-code", action="store_true",
-                    help="needed for custom-code models such as apple/DiffuCoder-7B-Instruct")
     args = ap.parse_args()
 
     K = args.experts
     print(f"Loading dense model {args.model} ...")
-    # Custom-code models declare their class via auto_map.AutoModel (DreamModel
-    # is not registered with AutoModelForCausalLM), plain Qwen2 is fine either way.
-    loader = AutoModel if args.trust_remote_code else AutoModelForCausalLM
-    dense = loader.from_pretrained(
-        args.model, torch_dtype=torch.float16, low_cpu_mem_usage=True,
-        trust_remote_code=args.trust_remote_code
+    dense = AutoModelForCausalLM.from_pretrained(
+        args.model, torch_dtype=torch.float16, low_cpu_mem_usage=True, trust_remote_code=False
     )
-    # Truncate the model itself, not just the state dict: a 7B fp16 state dict
-    # does not fit in a free GitHub runner's 16 GB RAM, a 12-layer slice does.
-    if args.layers:
-        stack = getattr(getattr(dense, "model", None), "layers", None)
-        if stack is not None and len(stack) > args.layers:
-            total = len(stack)
-            del stack[args.layers:]
-            dense.config.num_hidden_layers = args.layers
-            print(f"truncated model to {args.layers}/{total} layers", flush=True)
-    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=args.trust_remote_code)
+    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=False)
     cfg_dict = copy.deepcopy(dense.config.to_dict())
-    # Saved blobs are plain Qwen2; keep no custom-code hooks or diffusion-only
-    # keys so the GGUF converter can read them without remote code.
-    cfg_dict.pop("auto_map", None)
-    cfg_dict.pop("mask_token_id", None)
     sd = dense.state_dict()
     del dense
     gc.collect()
-    slug = args.model.replace("/", "--")
     for cache in glob.glob(os.path.expanduser(
-            f"~/.cache/huggingface/hub/models--{slug}*")):
+            "~/.cache/huggingface/hub/models--WeiboAI--VibeThinker-3B*")):
         shutil.rmtree(cache, ignore_errors=True)
     print("freed HF download cache", flush=True)
 
@@ -204,7 +170,7 @@ def main():
     save_file(new_sd, os.path.join(args.out, "model.safetensors"))
     with open(os.path.join(args.out, "config.json"), "w") as f:
         json.dump(cfg_dict, f, indent=2)
-    save_plain_tokenizer(tok, args.out)
+    tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "conversion.json"), "w") as f:
         json.dump({"source": args.model, "experts": K, "moe_intermediate_size": moe_inter,
                    "active_params_estimate": None, "router": "gate-mean (training-free)",
@@ -247,7 +213,7 @@ def main():
         save_file(bsd, os.path.join(path, "model.safetensors"))
         with open(os.path.join(path, "config.json"), "w") as f:
             json.dump(blob_cfg, f, indent=2)
-        save_plain_tokenizer(tok, path)
+        tok.save_pretrained(path)
         print("Saved blob", path, flush=True)
         if args.gguf_convert and args.quantize_bin:
             os.makedirs(args.gguf_out, exist_ok=True)
