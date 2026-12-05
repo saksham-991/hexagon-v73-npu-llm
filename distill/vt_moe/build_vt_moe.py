@@ -88,20 +88,37 @@ def main():
     ap.add_argument("--gguf-out", default="out/blobs-gguf")
     ap.add_argument("--only-expert", type=int, default=-1)
     ap.add_argument("--layers", type=int, default=0, help="truncate to N layers (0 = all)")
+    ap.add_argument("--trust-remote-code", action="store_true",
+                    help="needed for custom-code models such as apple/DiffuCoder-7B-Instruct")
     args = ap.parse_args()
 
     K = args.experts
     print(f"Loading dense model {args.model} ...")
     dense = AutoModelForCausalLM.from_pretrained(
-        args.model, torch_dtype=torch.float16, low_cpu_mem_usage=True, trust_remote_code=False
+        args.model, torch_dtype=torch.float16, low_cpu_mem_usage=True,
+        trust_remote_code=args.trust_remote_code
     )
-    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=False)
+    # Truncate the model itself, not just the state dict: a 7B fp16 state dict
+    # does not fit in a free GitHub runner's 16 GB RAM, a 12-layer slice does.
+    if args.layers:
+        stack = getattr(getattr(dense, "model", None), "layers", None)
+        if stack is not None and len(stack) > args.layers:
+            total = len(stack)
+            del stack[args.layers:]
+            dense.config.num_hidden_layers = args.layers
+            print(f"truncated model to {args.layers}/{total} layers", flush=True)
+    tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=args.trust_remote_code)
     cfg_dict = copy.deepcopy(dense.config.to_dict())
+    # Saved blobs are plain Qwen2; keep no custom-code hooks or diffusion-only
+    # keys so the GGUF converter can read them without remote code.
+    cfg_dict.pop("auto_map", None)
+    cfg_dict.pop("mask_token_id", None)
     sd = dense.state_dict()
     del dense
     gc.collect()
+    slug = args.model.replace("/", "--")
     for cache in glob.glob(os.path.expanduser(
-            "~/.cache/huggingface/hub/models--WeiboAI--VibeThinker-3B*")):
+            f"~/.cache/huggingface/hub/models--{slug}*")):
         shutil.rmtree(cache, ignore_errors=True)
     print("freed HF download cache", flush=True)
 

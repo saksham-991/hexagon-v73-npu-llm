@@ -1,0 +1,149 @@
+name: Build DiffuCoder-7B domain experts
+
+# Slices apple/DiffuCoder-7B-Instruct into 8 disjoint FFN expert blobs,
+# domain-tunes each blob on the matching seed set (CPU-only), quantizes to
+# Q4_0, and publishes one downloadable pack. No GPU, no Kaggle, no root.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag for the expert pack
+        required: true
+        default: diffucoder-experts-v1
+      layers:
+        description: Layers kept from DiffuCoder-7B (12 keeps each blob near 1 GB)
+        required: true
+        default: "12"
+  push:
+    paths:
+      - 'experts/domains.json'
+      - 'distill/vt_moe/build_vt_moe.py'
+      - 'distill/vt_moe/train_blob_lora.py'
+      - '.github/workflows/build-diffucoder-experts.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: diffucoder-experts
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.domain }} (expert ${{ matrix.index }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { domain: coding,   index: 0 }
+          - { domain: systems,  index: 1 }
+          - { domain: linux,    index: 2 }
+          - { domain: android,  index: 3 }
+          - { domain: swe,      index: 4 }
+          - { domain: math,     index: 5 }
+          - { domain: physics,  index: 6 }
+          - { domain: english,  index: 7 }
+    env:
+      LLAMA_BUILD: b12905
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU-only build/training deps
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install transformers==4.51.3 accelerate sentencepiece safetensors numpy peft
+
+      - name: Build llama.cpp b12905 quantizer
+        run: |
+          git clone --depth 1 --branch "$LLAMA_BUILD" https://github.com/ggml-org/llama.cpp
+          pip install -r llama.cpp/requirements.txt
+          cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DLLAMA_CURL=OFF >/dev/null
+          cmake --build llama.cpp/build -j"$(nproc)" --target llama-quantize >/dev/null
+
+      - name: Slice one expert blob from DiffuCoder-7B
+        run: |
+          python3 distill/vt_moe/build_vt_moe.py \
+            --model apple/DiffuCoder-7B-Instruct \
+            --experts 8 \
+            --layers "${{ inputs.layers || '12' }}" \
+            --assign cluster \
+            --only-expert ${{ matrix.index }} \
+            --out out/blob \
+            --trust-remote-code
+          ls -lh out/blob/blobs/
+          du -sh out/blob
+
+      - name: Domain-tune the blob on its seed set (CPU LoRA)
+        run: |
+          IDX=$(printf '%02d' ${{ matrix.index }})
+          python3 distill/vt_moe/train_blob_lora.py \
+            --model "out/blob/blobs/vt-expert-${IDX}" \
+            --data "distill/seeds/${{ matrix.domain }}.jsonl" \
+            --out out/blob-trained \
+            --epochs 1 --maxlen 384 --batch 2
+          rm -rf out/blob
+
+      - name: Quantize to Q4_0
+        run: |
+          python3 llama.cpp/convert_hf_to_gguf.py out/blob-trained \
+            --outtype f16 --outfile out/blob-f16.gguf
+          llama.cpp/build/bin/llama-quantize out/blob-f16.gguf \
+            "out/d7b-${{ matrix.domain }}-Q4_0.gguf" Q4_0
+          rm -f out/blob-f16.gguf
+          ls -lh "out/d7b-${{ matrix.domain }}-Q4_0.gguf"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: expert-${{ matrix.domain }}
+          path: out/d7b-${{ matrix.domain }}-Q4_0.gguf
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Publish expert pack
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: expert-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all 8 experts
+        run: |
+          cp experts/domains.json dist/domains.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path('dist/domains.json').read_text())
+          missing = [e['asset'] for e in m['experts'] if not Path('dist', e['asset']).is_file()]
+          if missing:
+              raise SystemExit(f'missing assets: {missing}')
+          for e in m['experts']:
+              p = Path('dist', e['asset'])
+              print(f"{e['id']:8s} {p.stat().st_size / 1e6:8.1f} MB")
+          PY
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || 'diffucoder-experts-v1' }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" dist/*.gguf dist/domains.json \
+            --title "DiffuCoder-7B domain experts (8 x Q4_0)" \
+            --notes-file experts/RELEASE_NOTES.md
+          gh release view "$TAG" --json tagName,assets \
+            --jq '{tag: .tagName, assets: [.assets[].name]}'
