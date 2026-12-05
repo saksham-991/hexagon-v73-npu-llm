@@ -2,7 +2,7 @@
 # Start llama-server on the Hexagon NPU (HTP v73).
 # Works as root OR as a normal (unprivileged) Termux app user: everything lives
 # inside the runtime directory that contains this script's parent folder.
-set -e
+#set -e
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$DIR" || exit 1
 
@@ -36,7 +36,7 @@ else
   MODEL="${MODEL:-$DIR/models/model.gguf}"
 fi
 if [ ! -f "$MODEL" ]; then MODEL="$DIR/models/model.gguf"; fi
-CTX="${CTX:-8192}"
+CTX="${CTX:-16384}"
 PORT="${PORT:-8090}"
 
 # Idempotent: don't try to bind 8090 twice if the engine is already up.
