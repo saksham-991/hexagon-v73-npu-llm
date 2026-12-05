@@ -292,6 +292,22 @@ distill/              datasets, generators, training and GGUF export
 .github/workflows/    APK builds and CPU LoRA training
 ```
 
+## crDroid desktop mode: don't exit when the last app closes
+
+WM Shell exits desktop windowing when the last visible freeform task closes.
+Install `android/desktop-keeper`, a transparent, non-touchable activity that
+holds one permanent freeform task instead of hijacking Termux:
+
+```bash
+gh release download desktop-keeper-v1 --repo saksham-991/hexagon-v73-npu-llm \
+  --pattern '*.apk' -D "$HOME/Downloads"
+bash scripts/install-desktop-keeper.sh "$HOME/Downloads/desktop-keeper-debug.apk"
+```
+
+The installer adds `/data/adb/service.d/99-desktop-keeper.sh`, which launches
+the invisible task at boot. There is **no watchdog**, so your official
+Ctrl+Window+Up exit shortcut is never overridden.
+
 ## Troubleshooting
 
 - **Engine stays red:** no-root check `cat "$HOME/npu-runtime/server.log"`; root
