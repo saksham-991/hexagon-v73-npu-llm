@@ -12,7 +12,7 @@ export GGML_HEXAGON_FA_SELECT="${GGML_HEXAGON_FA_SELECT:-1}"
 export GGML_HEXAGON_OPPOLL="${GGML_HEXAGON_OPPOLL:-0}"
 export GGML_HEXAGON_OPQUEUE="${GGML_HEXAGON_OPQUEUE:-32}"
 export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
-MODEL="${MODEL:-$DIR/models/Qwen3-1.7B-Q4_0.gguf}"
+MODEL="${MODEL:-$DIR/models/lfm3-1.7b-frontier-q8_0.gguf}"
 # Same affinity guard as start-npu.sh: exclude the highest-capacity core.
 NPU_CPU_MASK="${NPU_CPU_MASK:-}"
 if [ -z "$NPU_CPU_MASK" ]; then

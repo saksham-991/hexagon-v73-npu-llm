@@ -10,9 +10,9 @@ REPO="saksham-991/hexagon-v73-npu-llm"
 # Do not swap this for the old npu-b1 asset: HMX returned inf there.
 LLAMA_BUILD="${LLAMA_BUILD:-b12905}"
 DIR=/data/local/tmp/qwen-npu
-MODEL_URL="${MODEL_URL:-https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf}"
-MODEL_NAME="${MODEL_NAME:-Qwen3-1.7B-Q4_0.gguf}"
-MIN_MODEL_BYTES=900000000
+MODEL_URL="${MODEL_URL:-https://huggingface.co/mohommed/LFM3-1.7B-Frontier-SmartAgent-GGUF/resolve/main/lfm3-1.7b-frontier-q8_0.gguf}"
+MODEL_NAME="${MODEL_NAME:-lfm3-1.7b-frontier-q8_0.gguf}"
+MIN_MODEL_BYTES=1500000000
 
 log() { echo "[install] $*"; }
 
@@ -36,7 +36,7 @@ case "$VER" in
   *) log "WARNING: unexpected runtime version: $VER" ;;
 esac
 
-log "2/5 model: $MODEL_NAME (Qwen3-1.7B Q4_0, ~1.05 GB)"
+log "2/5 model: $MODEL_NAME (LFM3-1.7B-Frontier Q8_0, ~1.84 GB)"
 mkdir -p "$DIR/models"
 if [ -f "$DIR/models/$MODEL_NAME" ]; then
   size=$(stat -c %s "$DIR/models/$MODEL_NAME" 2>/dev/null || echo 0)

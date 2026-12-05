@@ -10,9 +10,9 @@ set -eu
 
 LLAMA_BUILD="${LLAMA_BUILD:-b12905}"
 DIR="${NPU_DIR:-$HOME/npu-runtime}"
-MODEL_URL="${MODEL_URL:-https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf}"
-MODEL_NAME="${MODEL_NAME:-Qwen3-1.7B-Q4_0.gguf}"
-MIN_MODEL_BYTES=900000000
+MODEL_URL="${MODEL_URL:-https://huggingface.co/mohommed/LFM3-1.7B-Frontier-SmartAgent-GGUF/resolve/main/lfm3-1.7b-frontier-q8_0.gguf}"
+MODEL_NAME="${MODEL_NAME:-lfm3-1.7b-frontier-q8_0.gguf}"
+MIN_MODEL_BYTES=1500000000
 PY=/data/data/com.termux/files/usr/bin/python3
 
 log() { echo "[install-noroot] $*"; }
