@@ -109,8 +109,11 @@ def _expert_of(text):
     """Keyword scoring against the 8 domain manifests; no NPU call."""
     t = (text or "").lower()
     best, hits = None, 0
+    extra = {"linux": ("bash script", "shell script", "find files")}
     for e in EXPERTS["experts"]:
-        n = sum(1 for w in e.get("keywords", []) if w in t)
+        # Multi-word and longer keywords are more specific than generic ones.
+        words = list(e.get("keywords", [])) + list(extra.get(e["id"], ()))
+        n = sum(2 if (" " in w or len(w) > 6) else 1 for w in words if w in t)
         if n > hits:
             best, hits = e, n
     return best or EXPERTS["by_id"].get(EXPERTS["default"]), hits
