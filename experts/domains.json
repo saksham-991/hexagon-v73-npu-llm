@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "name": "DiffuCoder-7B domain expert pack",
+  "source_model": "apple/DiffuCoder-7B-Instruct",
+  "quant": "Q4_0",
+  "layers": 12,
+  "release_tag": "diffucoder-experts-v1",
+  "assets_url": "https://github.com/saksham-991/hexagon-v73-npu-llm/releases/download/diffucoder-experts-v1",
+  "default_expert": "coding",
+  "experts": [
+    {
+      "index": 0,
+      "id": "coding",
+      "label": "General coding / Python",
+      "asset": "d7b-coding-Q4_0.gguf",
+      "data": "distill/seeds/coding.jsonl",
+      "keywords": ["python", "javascript", "typescript", "function", "class", "refactor", "script", "api", "json", "regex", "code", "program", "loop", "bug"]
+    },
+    {
+      "index": 1,
+      "id": "systems",
+      "label": "Systems / C / NPU",
+      "asset": "d7b-systems-Q4_0.gguf",
+      "data": "distill/seeds/systems.jsonl",
+      "keywords": ["c++", "cpp", "pointer", "memory", "thread", "mutex", "embedded", "firmware", "compile", "cmake", "npu", "hexagon", "inference", "gguf", "tensor", "dsp", "kernel", "cpu"]
+    },
+    {
+      "index": 2,
+      "id": "linux",
+      "label": "Linux / shell",
+      "asset": "d7b-linux-Q4_0.gguf",
+      "data": "distill/seeds/linux.jsonl",
+      "keywords": ["linux", "bash", "shell", "terminal", "termux", "adb", "systemd", "cron", "awk", "sed", "grep", "permission", "mount", "process", "disk", "filesystem"]
+    },
+    {
+      "index": 3,
+      "id": "android",
+      "label": "Android / Kotlin",
+      "asset": "d7b-android-Q4_0.gguf",
+      "data": "distill/seeds/android.jsonl",
+      "keywords": ["android", "kotlin", "compose", "jetpack", "activity", "fragment", "intent", "gradle", "coroutine", "room", "xml", "material"]
+    },
+    {
+      "index": 4,
+      "id": "swe",
+      "label": "Software engineering",
+      "asset": "d7b-swe-Q4_0.gguf",
+      "data": "distill/seeds/swe.jsonl",
+      "keywords": ["debug", "bug", "test", "pytest", "unit test", "review", "git", "ci", "workflow", "architecture", "error", "traceback", "exception", "deploy"]
+    },
+    {
+      "index": 5,
+      "id": "math",
+      "label": "Math / algorithms",
+      "asset": "d7b-math-Q4_0.gguf",
+      "data": "distill/seeds/math.jsonl",
+      "keywords": ["math", "proof", "theorem", "matrix", "vector", "probability", "statistics", "integral", "derivative", "complexity", "big-o", "algebra", "solve"]
+    },
+    {
+      "index": 6,
+      "id": "physics",
+      "label": "Physics / simulation",
+      "asset": "d7b-physics-Q4_0.gguf",
+      "data": "distill/seeds/physics.jsonl",
+      "keywords": ["physics", "simulation", "force", "velocity", "energy", "quantum", "thermodynamic", "wave", "numerical", "ode", "integrator", "verlet"]
+    },
+    {
+      "index": 7,
+      "id": "english",
+      "label": "Technical writing",
+      "asset": "d7b-english-Q4_0.gguf",
+      "data": "distill/seeds/english.jsonl",
+      "keywords": ["explain", "write", "documentation", "readme", "essay", "summary", "grammar", "email", "description", "translate", "rewrite"]
+    }
+  ]
+}
