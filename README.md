@@ -133,30 +133,68 @@ distill/                  datasets, generators, training and GGUF export
 
 ## Search
 
-The UI has a research loop: the model issues its own queries, the server
-queries all sources (DuckDuckGo, Bing, Wikipedia, StackExchange, arXiv, Hacker
-News, GitHub releases), validates results against the query terms, reads the
-top-ranked pages in parallel, keeps only the relevant sentences, and stores a
-token-capped evidence ledger. It stops when the model can answer or after
-three rounds without new evidence. Compaction is token-based with a fixed
-reserve, so it cannot overflow the context it is rescuing.
+Two layers: a ranked multi-source search, and a research loop that uses it.
 
-### Enabling real Google search
+### Sources
 
-Scraped engines are unreliable from mobile IPs. Any of these keys turns on a
-real Google-ranked source (kept out of git, in the environment or in
-`~/npu-runtime/search.env`):
+| Source | Needs a key | What it contributes |
+| --- | --- | --- |
+| Google Custom Search | `GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID` | canonical Google ranking |
+| Gemini grounding | `GEMINI_API_KEY` | Google-ranked results with a grounded answer |
+| Exa | `EXA_API_KEY` | semantic web search with page text |
+| DuckDuckGo, Bing | no | general web results (scraped, can be blocked) |
+| Wikipedia | no | encyclopedic summaries |
+| StackExchange | no | programming answers |
+| arXiv | no | papers |
+| Hacker News | no | community links |
+| GitHub releases | no | authoritative version tags and dates |
+
+All sources run in parallel for every query. Without keys the search still
+works through the keyless sources.
+
+### Keys
+
+Keys are read from the environment, or from a local file that stays out of
+git: `~/npu-runtime/search.env` (mode 600), one `KEY=value` per line. Real
+environment variables win over the file.
 
 ```bash
-# Gemini grounding (Google AI Studio key)
-GEMINI_API_KEY=...          # Google grounding via Gemini
-EXA_API_KEY=...             # Exa semantic search
-# or the canonical Custom Search JSON API
+GEMINI_API_KEY=...
+EXA_API_KEY=...
 GOOGLE_CSE_API_KEY=... GOOGLE_CSE_ID=...
 ```
 
-Without a key the search still works through the remaining sources
-(DuckDuckGo, Bing, Wikipedia, StackExchange, arXiv, Hacker News, GitHub).
+### Ranking
+
+Results are merged by each engine's own order, then scored with a term weight
+based on inverse document frequency in the result set. A rare term such as
+"termux" outweighs a generic one such as "release". There is no site allowlist
+or hardcoded domain priority; pages are kept or dropped by relevance only.
+
+### Research loop
+
+The model issues its own queries (there is no fixed number of searches). For
+each one the server collects, ranks and validates results, reads the
+top-ranked pages in parallel, keeps only the sentences that match the query,
+and adds them to a token-capped evidence ledger. It stops when the model can
+answer, or after three rounds that add no new evidence. Compaction is
+token-based with a fixed reserve, so it cannot overflow the context it is
+rescuing.
+
+### Tunables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SEARCH_TARGET_RESULTS` | `12` | results wanted before stopping |
+| `SEARCH_MAX_QUERIES` | `10` | queries per search round |
+| `SEARCH_MAX_RESULTS` | `20` | hard cap on returned results |
+| `SEARCH_MAX_PAGES` | `4` | pages read in parallel |
+| `SEARCH_EXCERPT_CHARS` | `900` | characters kept per page |
+| `SEARCH_CONTEXT_CHARS` | `9000` | total excerpt budget |
+| `SEARCH_DEADLINE_S` | `25` | wall-clock limit per search |
+
+The Claude Code CLI reuses this stack through the shim's `WebSearch` tool and
+prints a `Searched: ...` line for each query.
 
 ## Troubleshooting
 
