@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="false"
+        android:label="Desktop Keeper"
+        android:theme="@style/KeeperTheme">
+
+        <!--
+          Exported so a root boot hook can start it with:
+          am start-activity --windowingMode 5 -n com.pad7.desktopkeeper/.KeeperActivity
+          A transparent, non-touchable freeform task keeps WM Shell from
+          treating the last user app close as a desktop-mode exit. The
+          official Ctrl+Window+Up shortcut still exits desktop mode normally.
+        -->
+        <activity
+            android:name=".KeeperActivity"
+            android:exported="true"
+            android:taskAffinity="com.pad7.desktopkeeper.keepalive"
+            android:stateNotNeeded="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density|fontScale" />
+    </application>
+</manifest>
