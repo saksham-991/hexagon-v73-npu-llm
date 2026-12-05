@@ -14,12 +14,6 @@ on:
         description: Layers kept from DiffuCoder-7B (12 keeps each blob near 1 GB)
         required: true
         default: "12"
-  push:
-    paths:
-      - 'experts/domains.json'
-      - 'distill/vt_moe/build_vt_moe.py'
-      - 'distill/vt_moe/train_blob_lora.py'
-      - '.github/workflows/build-diffucoder-experts.yml'
 
 permissions:
   contents: write
