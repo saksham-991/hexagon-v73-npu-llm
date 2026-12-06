@@ -135,10 +135,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Chain the next run (resume from this adapter)
-        if: ${{ success() && inputs.chain != '0' }}
+      - name: Chain the next run (self-healing, also after a failure)
+        if: ${{ inputs.chain != '0' }}
         run: |
           next=$(( ${{ inputs.chain }} - 1 ))
-          gh workflow run train-heavy.yml -R "$GITHUB_REPOSITORY" --ref LATEST \
-            -f hours=4 -f resume_run_id=${{ github.run_id }} -f chain=$next
-          echo "dispatched next run, chain remaining: $next"
+          for i in 1 2 3; do
+            gh workflow run train-heavy.yml -R "$GITHUB_REPOSITORY" --ref LATEST \
+              -f hours=4 -f resume_run_id=${{ github.run_id }} -f chain=$next && break
+            echo "dispatch retry $i"; sleep 15
+          done
+          echo "chain remaining: $next"

@@ -136,6 +136,21 @@ def qwen_search(query, rank=0, num=10):
                     "snippet": r.get("snippet") or "", "content": ""})
     return out
 
+
+def device_context():
+    """Live facts about this tablet, so the model never guesses its own machine."""
+    try:
+        def sh(cmd):
+            return subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+        home = os.path.expanduser('~')
+        parts = [sh('uname -a'), sh('df -h /data | tail -1'),
+                 sh(f'ls -la {home} | head -25'),
+                 sh(f'ls -la {ENGINE_DIR}/models | head -25')]
+        return 'LIVE DEVICE FACTS (read from the tablet just now):\n' + '\n'.join(parts)
+    except Exception:
+        return ''
+
 # Sticky, session-level expert routing. A topic is classified once; its blob
 # stays resident across follow-up questions ("what about other commands?")
 # until the topic actually changes. A 150-200M learned classifier can replace
@@ -767,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
         think = bool(body.get("think", False))
         if not messages or messages[0].get("role") != "system":
             if not think:
-                messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT})
+                messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT + '\n' + device_context()})
         use_search = bool(body.get("search", False))
 
         LAST_ACTIVITY[0] = time.time()
