@@ -5,8 +5,10 @@
 #   qwensearch "query" [--num N] [--text]
 #   qwensearch https://example.com/page [--raw] [--links] [--max-chars N]
 #
-# Search mode always uses Google: the web SERP first, and Google News RSS
-# (still Google ranking) when google.com serves its JS-only page.
+# Search mode uses Google only. google.com refuses non-JS clients, so:
+#   - set GOOGLE_CSE_API_KEY + GOOGLE_CSE_ID (or put them in
+#     ~/npu-runtime/search.env) for real Google web ranking, otherwise
+#   - Google News RSS (still Google) is the last resort.
 # URL mode fetches the page and prints its entire readable front page as text.
 set -uo pipefail
 
@@ -29,6 +31,9 @@ while [ $# -gt 0 ]; do
 done
 INPUT="${INPUT# }"
 [ -n "$INPUT" ] || { echo "usage: qwensearch \"query\" | qwensearch https://url" >&2; exit 1; }
+# Optional keys (Google CSE gives real web results; see --help).
+[ -f "${HOME:-/data/data/com.termux/files/home}/npu-runtime/search.env" ] && \
+  . "${HOME:-/data/data/com.termux/files/home}/npu-runtime/search.env"
 
 UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
@@ -158,11 +163,21 @@ fi
 
 # ---------------------------------------------------------------- search mode
 ENC=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$INPUT")
-SERP=$(curl -sL --compressed --max-time 25 -A "$UA" -H 'Accept-Language: en-US,en;q=0.9' \
-  "https://www.google.com/search?q=${ENC}&num=${NUM}&hl=en&gl=us&pws=0")
-RSS=$(curl -sL --compressed --max-time 25 -A "$UA" \
-  "https://news.google.com/rss/search?q=${ENC}&hl=en-US&gl=US&ceid=US:en")
+CSE=""
+if [ -n "${GOOGLE_CSE_API_KEY:-}" ] && [ -n "${GOOGLE_CSE_ID:-}" ]; then
+  # Official Google Programmable Search: real google.com web ranking.
+  CSE=$(curl -sL --compressed --max-time 25 \
+    "https://www.googleapis.com/customsearch/v1?key=${GOOGLE_CSE_API_KEY}&cx=${GOOGLE_CSE_ID}&q=${ENC}&num=${NUM}&hl=en")
+fi
+SERP=""; RSS=""
+if [ -z "$CSE" ]; then
+  SERP=$(curl -sL --compressed --max-time 25 -A "$UA" -H 'Accept-Language: en-US,en;q=0.9' \
+    "https://www.google.com/search?q=${ENC}&num=${NUM}&hl=en&gl=us&pws=0")
+  RSS=$(curl -sL --compressed --max-time 25 -A "$UA" \
+    "https://news.google.com/rss/search?q=${ENC}&hl=en-US&gl=US&ceid=US:en")
+fi
 
+printf '%s' "$CSE" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwencse.json"
 printf '%s' "$SERP" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenserp.html"
 printf '%s' "$RSS" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenrss.xml"
 MODE="$MODE" NUM="$NUM" QUERY="$INPUT" python3 - <<'PY'
@@ -170,8 +185,12 @@ import html as H, json, os, re, sys, urllib.parse
 import xml.etree.ElementTree as ET
 
 base = os.environ.get("TMPDIR", "/data/data/com.termux/files/usr/tmp")
-serp = open(os.path.join(base, "qwenserp.html"), encoding="utf-8", errors="replace").read()
-rss = open(os.path.join(base, "qwenrss.xml"), encoding="utf-8", errors="replace").read()
+def slurp(name):
+    try:
+        return open(os.path.join(base, name), encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+serp, rss, cse = slurp("qwenserp.html"), slurp("qwenrss.xml"), slurp("qwencse.json")
 mode = os.environ["MODE"]; num = int(os.environ["NUM"]); query = os.environ["QUERY"]
 tag = re.compile(r"<[^>]+>")
 def clean(s):
@@ -184,10 +203,18 @@ def real_url(href):
     return href if href.startswith("http") else ""
 
 results, engine, blocked = [], "", False
+if cse:
+    try:
+        for it in json.loads(cse).get("items", [])[:num]:
+            results.append({"rank": len(results) + 1, "title": it.get("title", ""),
+                            "url": it.get("link", ""), "snippet": it.get("snippet", "")})
+        engine = "google-cse"
+    except Exception:
+        results = []
 low = serp.lower()
-blocked = ("unusual traffic" in low or "captcha" in low or "consent.google" in low
-           or '<h3' not in low)
-if not blocked:
+blocked = bool(serp) and ("unusual traffic" in low or "captcha" in low or "consent.google" in low
+                         or '<h3' not in low)
+if not results and not blocked:
     h3 = re.compile(r"<h3[^>]*>(.*?)</h3>", re.S | re.I)
     ah = re.compile(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.S | re.I)
     ms = list(h3.finditer(serp))
@@ -203,7 +230,7 @@ if not blocked:
             if len(c) > 40: snip = c[:400]; break
         results.append({"rank": len(results)+1, "title": title, "url": url, "snippet": snip})
         if len(results) >= num: break
-    engine = "google"
+    engine = "google" if results else engine
 
 if not results:
     try:
