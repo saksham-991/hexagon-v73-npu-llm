@@ -55,30 +55,42 @@ def domain_of(text, default):
 
 
 # ---------------------------------------------------------------- sources
+def _glaive_msgs(system, chat):
+    """Parse both glaive transcript styles: <|user|> markers or USER:/ASSISTANT:."""
+    msgs = [{'role': 'system', 'content': system}] if system else []
+    rolemap = {'user': 'user', 'assistant': 'assistant', 'system': 'system', 'tool': 'user',
+               'function_call': 'assistant', 'function_response': 'user'}
+    if '<|' in chat:
+        parts = re.split(r'<\|([a-z_]+)\|>', chat)
+        for i in range(1, len(parts), 2):
+            marker = parts[i]
+            text = (parts[i + 1] if i + 1 < len(parts) else '').strip()
+            role = rolemap.get(marker)
+            if role is None or not text:
+                continue
+            msgs.append({'role': role, 'content': clip(text)})
+    else:
+        cur, buf = None, []
+        for line in chat.splitlines():
+            m = re.match(r'^(USER|ASSISTANT|SYSTEM):\s*(.*)$', line)
+            if m:
+                if cur and buf:
+                    msgs.append({'role': cur, 'content': clip('\n'.join(buf))})
+                cur = {'USER': 'user', 'ASSISTANT': 'assistant', 'SYSTEM': 'system'}[m.group(1)]
+                buf = [m.group(2)]
+            elif cur:
+                buf.append(line)
+        if cur and buf:
+            msgs.append({'role': cur, 'content': clip('\n'.join(buf))})
+    return [m for m in msgs if m['content']]
+
+
 def src_glaive(cap):
     from datasets import load_dataset
     ds = load_dataset('glaiveai/glaive-function-calling-v2', split='train', streaming=True)
     out = []
     for ex in ds:
-        system = (ex.get('system') or '').strip()
-        chat = ex.get('chat') or ''
-        msgs = [{'role': 'system', 'content': system}] if system else []
-        for part in re.split(r'<\|(user|assistant|system|tool)\|>', chat):
-            part = part.strip()
-            if not part or part in ('user', 'assistant', 'system', 'tool'):
-                continue
-            role = 'assistant' if msgs and msgs[-1]['role'] == 'user' else 'user'
-            if part.startswith('USER:') or part.startswith('ASSISTANT:'):
-                continue
-            msgs.append({'role': role, 'content': clip(part)})
-        # re-pair properly: markers give the role of the *following* text
-        roles = re.findall(r'<\|(user|assistant|system|tool)\|>', chat)
-        texts = [t.strip() for t in re.split(r'<\|(?:user|assistant|system|tool)\|>', chat) if t.strip()]
-        msgs = [{'role': 'system', 'content': system}] if system else []
-        for r, t in zip(roles, texts):
-            r = 'assistant' if r == 'assistant' else ('system' if r == 'system' else 'user')
-            msgs.append({'role': r, 'content': clip(t)})
-        msgs = [m for m in msgs if m['content']]
+        msgs = _glaive_msgs((ex.get('system') or '').strip(), ex.get('chat') or '')
         if len(msgs) >= 2 and msgs[-1]['role'] == 'assistant':
             out.append(row(add_system(msgs), 'tool_calling'))
         if len(out) >= cap:
