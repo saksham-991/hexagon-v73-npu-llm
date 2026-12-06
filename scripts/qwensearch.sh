@@ -39,14 +39,31 @@ INPUT="${INPUT# }"
 
 UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
+# Optional real browser for JS-only pages / the rendered Google SERP.
+# Set QWENSEARCH_BROWSER to any command prefix that accepts chromium flags,
+# e.g. 'proot-distro login alpine -- chromium'. Native chromium is auto-detected.
+BROWSER="${QWENSEARCH_BROWSER:-}"
+if [ -z "$BROWSER" ]; then
+  for c in chromium chromium-browser google-chrome chrome; do
+    if command -v "$c" >/dev/null 2>&1; then BROWSER="$c"; break; fi
+  done
+fi
+BFLAGS="--headless --no-sandbox --disable-gpu --hide-scrollbars --dump-dom --virtual-time-budget=12000"
+
 if [[ "$INPUT" =~ ^https?:// ]]; then
   # ------------------------------------------------------------- URL reader
   TMP=$(mktemp "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwensearch.XXXXXX")
   trap 'rm -f "$TMP"' EXIT
-  CODE=$(curl -sL --compressed --max-time 40 -A "$UA" \
+  if [ -n "$BROWSER" ] && [ "$RAW" != "1" ]; then
+    # Real browser: renders JS pages and Google's SERP.
+    $BROWSER $BFLAGS "$INPUT" > "$TMP" 2>/dev/null
+    CODE=200
+  else
+    CODE=$(curl -sL --compressed --max-time 40 -A "$UA" \
       -H 'Accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8' \
       -H 'Accept-Language: en-US,en;q=0.9' \
       -w '%{http_code}' -o "$TMP" "$INPUT")
+  fi
   if [ "$CODE" = "000" ] || [ ! -s "$TMP" ]; then
     echo "qwensearch: could not fetch $INPUT" >&2; exit 3
   fi
@@ -173,8 +190,12 @@ if [ -n "${GOOGLE_CSE_API_KEY:-}" ] && [ -n "${GOOGLE_CSE_ID:-}" ]; then
 fi
 SERP=""; RSS=""
 if [ -z "$CSE" ]; then
-  SERP=$(curl -sL --compressed --max-time 25 -A "$UA" -H 'Accept-Language: en-US,en;q=0.9' \
-    "https://www.google.com/search?q=${ENC}&num=${NUM}&hl=en&gl=us&pws=0")
+  GURL="https://www.google.com/search?q=${ENC}&num=${NUM}&hl=en&gl=us&pws=0"
+  if [ -n "$BROWSER" ]; then
+    SERP=$($BROWSER $BFLAGS "$GURL" 2>/dev/null)
+  fi
+  [ -z "$SERP" ] && SERP=$(curl -sL --compressed --max-time 25 -A "$UA" \
+    -H 'Accept-Language: en-US,en;q=0.9' "$GURL")
   RSS=$(curl -sL --compressed --max-time 25 -A "$UA" \
     "https://news.google.com/rss/search?q=${ENC}&hl=en-US&gl=US&ceid=US:en")
 fi
