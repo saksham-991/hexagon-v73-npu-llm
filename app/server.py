@@ -41,7 +41,11 @@ UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 
 SYSTEM_PROMPT = (
     "You are a helpful local assistant running on the tablet's NPU. Answer naturally, briefly and "
-    "accurately. For technical questions give exact commands and numbers. Never invent commands."
+    "accurately. For technical questions give exact commands and numbers. Never invent commands.\n"
+    "When something is wrong, work in four stages and say which stage you are in: "
+    "AUDIT (what is wrong), DEBUG (what made it wrong), REINFORCE (can it be fixed and improved), "
+    "FIX (do it), then continue. Never retry the same failed action twice: change the approach, "
+    "or stop and say exactly what is uncertain."
 )
 
 # Prefixes that mean the model is calling a tool instead of answering.
@@ -100,7 +104,17 @@ def jreq(url, payload=None, headers=None, timeout=600):
 LAST_ACTIVITY = [time.time()]
 IDLE_TIMEOUT = int(os.environ.get("IDLE_TIMEOUT", "90"))
 _SWITCHING = [False]
+LAST_LESSONS = [[]]
 ENGINE_DIR = os.path.dirname(MODELS_DIR)
+
+# Compact continual learning: corrections are merged into one small JSONL,
+# retrieved into context, and exported for the next LoRA retrain.
+try:
+    from lessons import Lessons
+    LESSONS = Lessons(os.environ.get("LESSONS_PATH", os.path.join(ENGINE_DIR, "lessons.jsonl")))
+except Exception as _e:  # never take the UI down over memory
+    print("[lessons] disabled:", _e, flush=True)
+    LESSONS = None
 
 # Sticky, session-level expert routing. A topic is classified once; its blob
 # stays resident across follow-up questions ("what about other commands?")
@@ -593,6 +607,7 @@ class Handler(BaseHTTPRequestHandler):
         max_rounds = int(os.environ.get("SEARCH_MAX_ROUNDS", "4"))  # hard cap per question
         max_chars = int(os.environ.get("SEARCH_LEDGER_CHARS", "7000"))
         no_progress, rounds = 0, 0
+        tried = {}
         seed = question
         started = time.time()
 
@@ -649,6 +664,17 @@ class Handler(BaseHTTPRequestHandler):
                     if t:
                         self._sse({"type": kind, "text": t})
                 return
+            tried[q2] = tried.get(q2, 0) + 1
+            if tried[q2] > 1:
+                # Same query again: refuse to loop, force a different move.
+                ledger.append({"title": "repeat blocked", "url": "", "domain": "server",
+                               "snippet": f"'{q2}' was already searched. Do not repeat it: "
+                                          "change the query or answer from the evidence.",
+                               "content": ""})
+                no_progress += 1
+                if no_progress >= 3:
+                    break
+                continue
             seed = ""
             _sp("model_query", q2)
             try:
@@ -724,6 +750,27 @@ class Handler(BaseHTTPRequestHandler):
         self._headers_sse()
 
         last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+        low = last_user.strip().lower()
+        prev_asst = next((m["content"] for m in reversed(messages[:-1])
+                          if m["role"] == "assistant"), "")
+        if LESSONS is not None:
+            if prev_asst and re.match(
+                    r"^(no|nope|wrong|incorrect|that'?s (wrong|not right)|actually|instead)\b", low):
+                # user corrected the last answer: merge one compact lesson
+                for lid in LAST_LESSONS[0]:
+                    LESSONS.reward(lid, False)
+                LESSONS.add(prev_asst[:400], last_user[:400], "correction")
+            elif LAST_LESSONS[0] and re.match(
+                    r"^(yes|correct|right|exactly|thanks|worked|perfect)\b", low):
+                for lid in LAST_LESSONS[0]:
+                    LESSONS.reward(lid, True)
+            block, ids = LESSONS.block(last_user)
+            LAST_LESSONS[0] = ids
+            if block:
+                pos = 1 if messages[0].get("role") == "system" else 0
+                messages.insert(pos, {"role": "system", "content": block})
+        else:
+            LAST_LESSONS[0] = []
         if BLOB_ROUTING:
             current = BLOB_STATE["topic"] or "general"
             decision = _classify_blob(last_user, current)
