@@ -36,7 +36,7 @@ env = dict(os.environ,
            BASE_MODEL='Qwen/Qwen3-0.6B-Base',
            DATA='out/heavy/train.jsonl', OUT='out/heavy',
            MAXLEN='2048', BATCH='8', GRAD_ACC='4',
-           LR='1e-4', LORA_R='64', TIME_BUDGET_S='32400', CHECKPOINT_S='3600')
+           LR='1e-4', LORA_R='64', TIME_BUDGET_S='36000', CHECKPOINT_S='3600')
 print('+ train', {k: env[k] for k in ('MAXLEN', 'BATCH', 'GRAD_ACC', 'TIME_BUDGET_S')}, flush=True)
 subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
 
