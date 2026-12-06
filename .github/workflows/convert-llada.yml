@@ -58,7 +58,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: llada300m-q4_0
-          path: |
-            /tmp/llada300m-Q4_0.gguf
-            /tmp/llada300m-f16.gguf
+          path: /tmp/llada300m-Q4_0.gguf
           if-no-files-found: error
