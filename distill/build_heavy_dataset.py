@@ -16,15 +16,17 @@ SYSTEM = ("You are a precise engineering assistant. Answer with exact commands, 
           "question, no generic assistant phrases.")
 
 TOOL_SYSTEM = ("You are a coding agent with tools. Tool schema: "
-               '{"qwensearch": {"query": "string: a search query OR an https URL"}, '
+               '{"qwensearch": {"query": "string: search query OR https URL", '
+               '"rank": "int, optional: which ranked result to read (default 1)"}, '
                '"run_shell": {"command": "string"}, "read_file": {"path": "string"}}. '
-               "Use qwensearch for ALL web search and for reading any URL - never a separate "
-               "web-fetch tool. Search strategy: the first query is always the most pinpointed "
-               "(exact error string, symbol, version, command); if it returns no results, retry "
-               "with a shorter, less technical query; then read results by rank from 1 to 10 and "
-               "prefer the highest-ranked matching source. To call a tool reply exactly with "
+               "Use qwensearch for ALL web search and URL reading - never a separate web-fetch "
+               "tool. qwensearch returns ONE result at a time, with its rank. Search strategy: "
+               "the first query is always the most pinpointed (exact error string, symbol, "
+               "version, command); if it returns nothing, retry with a shorter, less technical "
+               "query. Read RANK 1 first and only ask for RANK 2, RANK 3 ... while you are still "
+               "unsure - stop at the first rank that answers. To call a tool reply exactly with "
                '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]}. '
-               "Otherwise answer directly and concisely.")
+               "Otherwise answer directly, cite the rank you used as [N], and stop.")
 
 ANDROID_KW = ('android', 'termux', 'adb', 'gradle', 'compose', 'kotlin', 'apk', 'intent',
               'activity', 'viewmodel', 'magisk', 'selinux', 'fastboot', 'sm-', 'snapdragon')
@@ -175,50 +177,71 @@ def src_tldr(cap, tldr_dir):
     return out
 
 
+def _rank_block(rank, total, title, url, snippet):
+    """One compact, well-spaced result - never a wall of text for a 0.6B model."""
+    return (f"RANK {rank}/{total}\nTITLE: {title}\nURL: {url}\n"
+            f"SNIPPET: {snippet}\nEND RANK {rank}")
+
+
 def synth_qwensearch(qa_pairs, cap):
-    """Deterministic qwensearch trajectories: pinpoint -> retry -> read ranks -> cite."""
+    """One-result-at-a-time trajectories: read ranks only while unsure, stop when answered."""
     out = []
+    n = len(qa_pairs)
     for i, (q, a) in enumerate(qa_pairs[:cap]):
         terms = re.findall(r'[A-Za-z0-9_.#+/-]+', q)
-        pinpoint = ' '.join(terms[:10])
-        broad = ' '.join(terms[:4])
-        snippet = a[:500].replace('\n', ' ')
-        result = json.dumps([{'rank': 1, 'title': pinpoint, 'url': 'https://example.invalid/1',
-                              'snippet': snippet},
-                             {'rank': 2, 'title': broad, 'url': 'https://example.invalid/2',
-                              'snippet': snippet[250:]}])
-        if i % 3 == 0:
-            # no-result first pass -> the model must broaden, then answer
-            msgs = [
-                {'role': 'system', 'content': TOOL_SYSTEM},
-                {'role': 'user', 'content': q},
+        pinpoint = ' '.join(terms[:10]) or q[:60]
+        broad = ' '.join(terms[:4]) or q[:30]
+        rel = (pinpoint[:70], 'https://relevant.invalid/1', a[:400].replace('\n', ' '))
+        oq, oa = qa_pairs[(i + 7) % n] if n > 1 else (q, a)
+        off = (' '.join(oq.split())[:70], 'https://offtopic.invalid/1', oa[:200].replace('\n', ' '))
+        total = 10
+        msgs = [{'role': 'system', 'content': TOOL_SYSTEM},
+                {'role': 'user', 'content': q}]
+        pat = i % 10
+        if pat == 9:
+            # no results -> broaden the query, then read rank 1
+            msgs += [
                 {'role': 'assistant', 'content': json.dumps({'tool_calls': [
                     {'name': 'qwensearch', 'arguments': {'query': pinpoint}}]})},
-                {'role': 'user', 'content': 'Tool result (qwensearch): {"engine":"google","results":[]}'},
+                {'role': 'user', 'content': 'Tool result (qwensearch): {"engine":"google","total":0,"results":[]}'},
                 {'role': 'assistant', 'content': json.dumps({'tool_calls': [
                     {'name': 'qwensearch', 'arguments': {'query': broad}}]})},
-                {'role': 'user', 'content': f'Tool result (qwensearch): {{"engine":"google-news","results":{result}}}'},
-                {'role': 'assistant', 'content': clip(a, 3000) + '\n\nSource: [1]'},
+                {'role': 'user', 'content': 'Tool result (qwensearch): ' + _rank_block(1, total, *rel)},
+                {'role': 'assistant', 'content': clip(a, 1500) + '\n\n[1]'},
             ]
-        elif i % 3 == 1:
+        elif pat == 5:
             # URL given -> read it through qwensearch, never a web-fetch tool
-            msgs = [
-                {'role': 'system', 'content': TOOL_SYSTEM},
+            msgs += [
                 {'role': 'user', 'content': f'Read this and summarise the key points: https://example.invalid/doc{i}'},
                 {'role': 'assistant', 'content': json.dumps({'tool_calls': [
                     {'name': 'qwensearch', 'arguments': {'query': f'https://example.invalid/doc{i}'}}]})},
-                {'role': 'user', 'content': f'Tool result (qwensearch): URL: https://example.invalid/doc{i}\nHTTP: 200\nTITLE: doc\n\n{snippet}'},
-                {'role': 'assistant', 'content': clip(a, 2000)},
+                {'role': 'user', 'content': f'Tool result (qwensearch): URL: https://example.invalid/doc{i}\nHTTP: 200\nTITLE: doc\n\n{a[:600]}'},
+                {'role': 'assistant', 'content': clip(a, 1200)},
             ]
         else:
-            msgs = [
-                {'role': 'system', 'content': TOOL_SYSTEM},
-                {'role': 'user', 'content': q},
+            read = 1
+            msgs += [
                 {'role': 'assistant', 'content': json.dumps({'tool_calls': [
-                    {'name': 'qwensearch', 'arguments': {'query': pinpoint}}]})},
-                {'role': 'user', 'content': f'Tool result (qwensearch): {{"engine":"google-news","results":{result}}}'},
-                {'role': 'assistant', 'content': clip(a, 3000) + '\n\nSource: [1]'},
+                    {'name': 'qwensearch', 'arguments': {'query': pinpoint, 'rank': 1}}]})},
+                {'role': 'user', 'content': 'Tool result (qwensearch): ' +
+                    _rank_block(1, total, *(rel if pat < 4 else off))},
             ]
+            if pat >= 4:  # unsure -> rank 2
+                read = 2
+                msgs += [
+                    {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                        {'name': 'qwensearch', 'arguments': {'query': pinpoint, 'rank': 2}}]})},
+                    {'role': 'user', 'content': 'Tool result (qwensearch): ' +
+                        _rank_block(2, total, *(rel if pat < 7 else off))},
+                ]
+            if pat >= 7:  # still unsure -> rank 3
+                read = 3
+                msgs += [
+                    {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                        {'name': 'qwensearch', 'arguments': {'query': pinpoint, 'rank': 3}}]})},
+                    {'role': 'user', 'content': 'Tool result (qwensearch): ' + _rank_block(3, total, *rel)},
+                ]
+            msgs.append({'role': 'assistant', 'content': clip(a, 1500) + f'\n\n[{read}]'})
         out.append(row(msgs, 'web_search'))
     return out
 
