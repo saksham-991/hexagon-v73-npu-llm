@@ -31,11 +31,11 @@ sh('python3 repo/distill/build_heavy_dataset.py --out out/heavy/train.jsonl --ca
 resume = next((d for d in ['/kaggle/input/npu-adapter/adapter',
                           '/kaggle/input/npu-heavy-gpu/adapter'] if os.path.isdir(d)), '')
 print('resume from', resume or 'scratch', flush=True)
-env = dict(os.environ,
+env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True',
            RESUME_DIR=resume,
            BASE_MODEL='Qwen/Qwen3-0.6B-Base',
            DATA='out/heavy/train.jsonl', OUT='out/heavy',
-           MAXLEN='2048', BATCH='8', GRAD_ACC='4',
+           MAXLEN='2048', BATCH='2', GRAD_ACC='16',
            LR='1e-4', LORA_R='64', TIME_BUDGET_S='36000', CHECKPOINT_S='3600')
 print('+ train', {k: env[k] for k in ('MAXLEN', 'BATCH', 'GRAD_ACC', 'TIME_BUDGET_S')}, flush=True)
 subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
