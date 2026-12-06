@@ -26,7 +26,12 @@ GRAD_ACC = int(os.environ.get('GRAD_ACC', '8'))
 LORA_R = int(os.environ.get('LORA_R', '64'))
 MAX_ROWS = int(os.environ.get('MAX_ROWS', '0'))
 
-torch.set_num_threads(WORKERS)
+DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+DTYPE = torch.float16 if DEVICE == 'cuda' else torch.float32
+BATCH = int(os.environ.get('BATCH', '8' if DEVICE == 'cuda' else '1'))
+
+if DEVICE == 'cpu':
+    torch.set_num_threads(WORKERS)
 random.seed(1337)
 torch.manual_seed(1337)
 
@@ -80,11 +85,14 @@ def collate(batch):
             'attention_mask': torch.tensor(mask)}
 
 
-print('loading model (fp32, CPU) ...', flush=True)
-model = AutoModelForCausalLM.from_pretrained(MODEL, torch_dtype=torch.float32,
+print(f'loading model ({DTYPE}, {DEVICE}) ...', flush=True)
+model = AutoModelForCausalLM.from_pretrained(MODEL, torch_dtype=DTYPE,
                                             trust_remote_code=True)
-model.gradient_checkpointing_enable()
-model.enable_input_require_grads()
+if DEVICE == 'cpu':
+    # checkpointing + input grads are needed for LoRA backward on CPU memory;
+    # on a GPU the 0.6B activations fit easily and checkpointing only slows it.
+    model.gradient_checkpointing_enable()
+    model.enable_input_require_grads()
 model.config.use_cache = False  # required with gradient checkpointing (silences PEFT warning)
 if RESUME and os.path.isdir(RESUME):
     print('resuming adapter from', RESUME, flush=True)
@@ -96,14 +104,16 @@ else:
         target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj',
                         'gate_proj', 'up_proj', 'down_proj']))
 model.print_trainable_parameters()
+model = model.to(DEVICE)
 model.train()
 
-dl = DataLoader(DS(), batch_size=1, shuffle=True, collate_fn=collate,
+dl = DataLoader(DS(), batch_size=BATCH, shuffle=True, collate_fn=collate,
                 num_workers=2, persistent_workers=False)
 opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
                        lr=LR, weight_decay=0.01)
 sched = torch.optim.lr_scheduler.LambdaLR(
     opt, lambda s: min(1.0, (s + 1) / 200) * max(0.1, 1 - s / 20000))
+scaler = torch.amp.GradScaler('cuda', enabled=(DEVICE == 'cuda'))
 
 os.makedirs(OUT, exist_ok=True)
 t0 = time.time()
@@ -126,14 +136,18 @@ def checkpoint():
 
 while time.time() - t0 < TIME_BUDGET:
     for batch in dl:
-        out = model(**batch)
-        loss = out.loss / GRAD_ACC
-        loss.backward()
+        batch = {k: v.to(DEVICE) for k, v in batch.items()}
+        with torch.autocast(device_type=DEVICE, dtype=DTYPE, enabled=(DEVICE == 'cuda')):
+            out = model(**batch)
+            loss = out.loss / GRAD_ACC
+        scaler.scale(loss).backward()
         step += 1
         tokens += int((batch['labels'] != -100).sum())
         if step % GRAD_ACC == 0:
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-            opt.step()
+            scaler.step(opt)
+            scaler.update()
             sched.step()
             opt.zero_grad(set_to_none=True)
         if step % 10 == 0:
