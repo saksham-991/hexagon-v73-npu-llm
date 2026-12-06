@@ -99,6 +99,7 @@ jobs:
           done
           python3 distill/bench_mini.py --base http://127.0.0.1:8090 --label NEW --json out/bench-new.json || true
           python3 distill/eval_search_agent.py --base http://127.0.0.1:8090 --json out/search-new.json || true
+          python3 distill/eval_conversation.py --base http://127.0.0.1:8090 --json out/conv-new.json || true
           pkill -f 'llama-server' || true
 
       - name: Upload adapter (always)
