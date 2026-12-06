@@ -188,6 +188,21 @@ def synth_web_search(qa_pairs, cap):
     return out
 
 
+def src_messages(cap, name, domain):
+    """Datasets already stored as chat messages (Tulu-3 style)."""
+    from datasets import load_dataset
+    ds = load_dataset(name, split='train', streaming=True)
+    out = []
+    for ex in ds:
+        msgs = ex.get('messages') or []
+        if len(msgs) >= 2 and msgs[-1].get('role') == 'assistant':
+            clean = [{'role': m.get('role', 'user'), 'content': clip(m.get('content', ''))} for m in msgs]
+            out.append(row(add_system(clean), domain))
+        if len(out) >= cap:
+            break
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -219,6 +234,8 @@ def main():
                      ('tldr', lambda: src_tldr(a.cap, a.tldr_dir)),
                      ('glaive', lambda: src_glaive(a.cap)),
                      ('xlam', lambda: src_xlam(a.cap)),
+                     ('instruction_following', lambda: src_messages(
+                         a.cap, 'allenai/tulu-3-sft-personas-instruction-following', 'instruction_following')),
                      ('code', lambda: src_code(a.cap, qa_pairs))]:
         try:
             b = fn()
