@@ -2,7 +2,7 @@
 # qwensearch - Google search + full-page reader, from the command line.
 #
 # Usage:
-#   qwensearch "query" [--num N] [--text]
+#   qwensearch "query" [--num N] [--rank N] [--text]
 #   qwensearch https://example.com/page [--raw] [--links] [--max-chars N]
 #
 # Search mode uses Google only. google.com refuses non-JS clients, so:
@@ -17,10 +17,12 @@ MODE=json
 RAW=0
 LINKS=0
 MAXC=12000
+RANK=0
 INPUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --num) NUM="$2"; shift 2 ;;
+    --rank) RANK="$2"; shift 2 ;;
     --text) MODE=text; shift ;;
     --raw) RAW=1; shift ;;
     --links) LINKS=1; shift ;;
@@ -180,7 +182,7 @@ fi
 printf '%s' "$CSE" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwencse.json"
 printf '%s' "$SERP" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenserp.html"
 printf '%s' "$RSS" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenrss.xml"
-MODE="$MODE" NUM="$NUM" QUERY="$INPUT" python3 - <<'PY'
+MODE="$MODE" NUM="$NUM" RANK="$RANK" QUERY="$INPUT" python3 - <<'PY'
 import html as H, json, os, re, sys, urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -251,7 +253,11 @@ if mode == "text":
     for r in results:
         print(f"[{r['rank']}] {r['title']}\n    {r['url']}\n    {r['snippet']}\n")
 else:
-    print(json.dumps({"query": query, "engine": engine,
+    total = len(results)
+    want = int(os.environ.get("RANK", "0"))
+    if want:
+        results = [r for r in results if r["rank"] == want]
+    print(json.dumps({"query": query, "engine": engine, "total": total,
                       "google_web_blocked": blocked, "results": results}, ensure_ascii=False))
 sys.exit(0 if results else 4)
 PY
