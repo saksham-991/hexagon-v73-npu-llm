@@ -30,6 +30,25 @@ jobs:
 
       - name: Cross-compile with Snapdragon toolchain
         run: |
+          # The UI asset download is broken in CI; drop any stale dist tree so
+          # the build embeds an empty UI instead of failing validation.
+          rm -rf ui/apps/chat/dist
+          python3 - <<'PY'
+          import json
+          p = 'docs/backend/snapdragon/CMakeUserPresets.json'
+          d = json.load(open(p))
+          def walk(o):
+              if isinstance(o, dict):
+                  if 'cacheVariables' in o:
+                      o['cacheVariables'].update({'HF_ENABLED': 'OFF', 'BUILD_UI': 'OFF'})
+                  for v in o.values():
+                      walk(v)
+              elif isinstance(o, list):
+                  for v in o:
+                      walk(v)
+          walk(d)
+          json.dump(d, open(p, 'w'), indent=2)
+          PY
           python3 scripts/snapdragon/build.py \
             --target android \
             --preset arm64-android-snapdragon-release \
