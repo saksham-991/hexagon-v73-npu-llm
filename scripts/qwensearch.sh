@@ -267,19 +267,6 @@ if not results and not blocked:
         if len(results) >= num: break
     engine = "google" if results else engine
 
-if not results:
-    try:
-        items = ET.fromstring(rss).findall(".//item")
-    except Exception:
-        items = []
-    for it in items[:num]:
-        t = (it.findtext("title") or "").strip()
-        u = (it.findtext("link") or "").strip()
-        s = clean(it.findtext("description") or "")
-        if t and u:
-            results.append({"rank": len(results)+1, "title": t, "url": u, "snippet": s[:400]})
-    if results:
-        engine = "google-news"
 
 if not results and ls:
     try:
@@ -302,6 +289,20 @@ if not results and bing:
                         "snippet": clean(sn.group(1))[:400] if sn else ""})
     if results:
         engine = "bing"
+
+if not results:
+    try:
+        items = ET.fromstring(rss).findall(".//item")
+    except Exception:
+        items = []
+    for it in items[:num]:
+        t = (it.findtext("title") or "").strip()
+        u = (it.findtext("link") or "").strip()
+        s = clean(it.findtext("description") or "")
+        if t and u:
+            results.append({"rank": len(results)+1, "title": t, "url": u, "snippet": s[:400]})
+    if results:
+        engine = "google-news"
 
 if mode == "text":
     print(f"engine: {engine or 'none'}   query: {query}")
