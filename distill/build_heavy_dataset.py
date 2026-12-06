@@ -7,7 +7,7 @@ Each source is wrapped in try/except: one renamed dataset never kills the run.
 
 Domains: coding, tool_calling, web_search, linux/shell, android, systems.
 """
-import argparse, glob, json, os, random, re, sys
+import argparse, glob, hashlib, json, os, random, re, sys
 
 random.seed(1337)
 
@@ -553,6 +553,18 @@ def main():
     batches = [r for r in batches
                if not (last_asst(r).rstrip().endswith('?') and '?' not in last_user(r))]
     print(f'self-question filter: {before} -> {len(batches)}', flush=True)
+
+    # near-duplicate removal: don't let the model parrot one template
+    seen, uniq = set(), []
+    for r in batches:
+        key = hashlib.sha1((re.sub(r"[0-9]+", "#", last_user(r).lower()) + "|" +
+                           re.sub(r"[0-9]+", "#", last_asst(r).lower())).encode()).hexdigest()
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(r)
+    print(f'near-dup filter: {len(batches)} -> {len(uniq)}', flush=True)
+    batches = uniq
 
     # stratified interleave by domain: every slice is domain-balanced
     by = {}
