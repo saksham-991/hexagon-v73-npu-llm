@@ -1,0 +1,101 @@
+name: train-heavy
+
+# Long CPU post-training run for a <1B base model (LoRA, time-budgeted).
+# Re-dispatch with resume_run_id to continue from a previous run's adapter.
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Training wall-clock budget (hours)"
+        required: false
+        default: "4"
+      resume_run_id:
+        description: "Previous Actions run id whose heavy-adapter to resume (empty = fresh)"
+        required: false
+        default: ""
+      base_model:
+        description: "Base model (<1B)"
+        required: false
+        default: "Qwen/Qwen3-0.6B-Base"
+
+concurrency:
+  group: train-heavy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      BASE_MODEL: ${{ github.event.inputs.base_model || 'Qwen/Qwen3-0.6B-Base' }}
+      RESUME_RUN_ID: ${{ github.event.inputs.resume_run_id }}
+      HOURS: ${{ github.event.inputs.hours || '4' }}
+      LLAMA_BUILD: b12905
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU deps
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install transformers==4.51.3 peft accelerate datasets sentencepiece safetensors numpy
+
+      - name: Fetch tldr pages (shell/Linux/Android command corpus)
+        run: git clone --depth 1 https://github.com/tldr-pages/tldr out/tldr
+
+      - name: Build heavy multi-domain dataset
+        run: python3 distill/build_heavy_dataset.py --out out/heavy/train.jsonl
+
+      - name: Resume adapter from previous run
+        if: ${{ github.event.inputs.resume_run_id != '' }}
+        run: |
+          gh run download "$RESUME_RUN_ID" -R "$GITHUB_REPOSITORY" -n heavy-adapter -D out/resume || true
+          ls -la out/resume || true
+
+      - name: Train (time budgeted)
+        run: |
+          export RESUME_DIR=""
+          [ -d out/resume/adapter ] && export RESUME_DIR=out/resume/adapter
+          export TIME_BUDGET_S=$(( HOURS * 3600 ))
+          python3 distill/train_heavy.py
+
+      - name: Clone and build llama.cpp quantizer
+        run: |
+          git clone --depth 1 --branch "$LLAMA_BUILD" https://github.com/ggml-org/llama.cpp
+          pip install -r llama.cpp/requirements.txt
+          cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DLLAMA_CURL=OFF >/dev/null
+          cmake --build llama.cpp/build -j"$(nproc)" --target llama-quantize >/dev/null
+
+      - name: Convert merged model and quantize Q4_0
+        run: |
+          python3 llama.cpp/convert_hf_to_gguf.py out/heavy/merged \
+            --outtype f16 --outfile out/heavy-f16.gguf
+          llama.cpp/build/bin/llama-quantize out/heavy-f16.gguf out/heavy-Q4_0.gguf Q4_0
+          rm -f out/heavy-f16.gguf
+          ls -lh out/heavy-Q4_0.gguf
+
+      - name: Upload adapter (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-adapter
+          path: |
+            out/heavy/adapter
+            out/heavy/stats.json
+          retention-days: 30
+
+      - name: Upload Q4_0 GGUF
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-Q4_0
+          path: out/heavy-Q4_0.gguf
+          if-no-files-found: warn
+          retention-days: 30

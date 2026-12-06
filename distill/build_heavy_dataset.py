@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Build a large multi-domain SFT set for the <1B heavy post-training run.
+
+Streams open datasets from the HuggingFace hub (nothing is fully downloaded),
+normalises every row to {"messages": [...], "domain": "..."} and writes JSONL.
+Each source is wrapped in try/except: one renamed dataset never kills the run.
+
+Domains: coding, tool_calling, web_search, linux/shell, android, systems.
+"""
+import argparse, glob, json, os, random, re, sys
+
+random.seed(1337)
+
+SYSTEM = ("You are a precise engineering assistant. Answer with exact commands, "
+          "paths, versions and numbers. Be concise: no filler, no restating the "
+          "question, no generic assistant phrases.")
+
+TOOL_SYSTEM = ("You are a coding agent with tools. Tool schema: "
+               '{"web_search": {"query": "string"}, "run_shell": {"command": "string"}, '
+               '"read_file": {"path": "string"}}. To call a tool reply exactly with '
+               '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]}. '
+               "Otherwise answer directly and concisely.")
+
+ANDROID_KW = ('android', 'termux', 'adb', 'gradle', 'compose', 'kotlin', 'apk', 'intent',
+              'activity', 'viewmodel', 'magisk', 'selinux', 'fastboot', 'sm-', 'snapdragon')
+
+
+def row(messages, domain):
+    return {'messages': messages, 'domain': domain}
+
+
+def clip(s, n=6000):
+    return s[:n] if isinstance(s, str) else s
+
+
+def add_system(msgs):
+    if msgs and msgs[0]['role'] != 'system':
+        msgs = [{'role': 'system', 'content': SYSTEM}] + msgs
+    return msgs
+
+
+def domain_of(text, default):
+    low = text.lower()
+    return 'android' if any(k in low for k in ANDROID_KW) else default
+
+
+# ---------------------------------------------------------------- sources
+def src_glaive(cap):
+    from datasets import load_dataset
+    ds = load_dataset('glaiveai/glaive-function-calling-v2', split='train', streaming=True)
+    out = []
+    for ex in ds:
+        system = (ex.get('system') or '').strip()
+        chat = ex.get('chat') or ''
+        msgs = [{'role': 'system', 'content': system}] if system else []
+        for part in re.split(r'<\|(user|assistant|system|tool)\|>', chat):
+            part = part.strip()
+            if not part or part in ('user', 'assistant', 'system', 'tool'):
+                continue
+            role = 'assistant' if msgs and msgs[-1]['role'] == 'user' else 'user'
+            if part.startswith('USER:') or part.startswith('ASSISTANT:'):
+                continue
+            msgs.append({'role': role, 'content': clip(part)})
+        # re-pair properly: markers give the role of the *following* text
+        roles = re.findall(r'<\|(user|assistant|system|tool)\|>', chat)
+        texts = [t.strip() for t in re.split(r'<\|(?:user|assistant|system|tool)\|>', chat) if t.strip()]
+        msgs = [{'role': 'system', 'content': system}] if system else []
+        for r, t in zip(roles, texts):
+            r = 'assistant' if r == 'assistant' else ('system' if r == 'system' else 'user')
+            msgs.append({'role': r, 'content': clip(t)})
+        msgs = [m for m in msgs if m['content']]
+        if len(msgs) >= 2 and msgs[-1]['role'] == 'assistant':
+            out.append(row(add_system(msgs), 'tool_calling'))
+        if len(out) >= cap:
+            break
+    return out
+
+
+def src_xlam(cap):
+    from datasets import load_dataset
+    ds = load_dataset('Salesforce/xlam-function-calling-60k', split='train', streaming=True)
+    out = []
+    for ex in ds:
+        q = ex.get('query') or ''
+        tools = ex.get('tools') or ''
+        ans = ex.get('answers') or ''
+        if not q:
+            continue
+        try:
+            calls = json.loads(ans) if isinstance(ans, str) else ans
+            calls = [{'name': c.get('name'), 'arguments': json.loads(c.get('arguments', '{}'))
+                      if isinstance(c.get('arguments'), str) else c.get('arguments')}
+                     for c in calls]
+            ans_txt = json.dumps({'tool_calls': calls}, ensure_ascii=False)
+        except Exception:
+            ans_txt = ans if isinstance(ans, str) else json.dumps(ans)
+        msgs = [{'role': 'system', 'content': TOOL_SYSTEM + '\nAvailable tools: ' + clip(tools, 3000)},
+                {'role': 'user', 'content': q},
+                {'role': 'assistant', 'content': ans_txt}]
+        out.append(row(msgs, 'tool_calling'))
+        if len(out) >= cap:
+            break
+    return out
+
+
+def src_code(cap, qa_pairs):
+    from datasets import load_dataset
+    out = []
+    specs = [('ise-uiuc/Magicoder-OSS-Instruct-75K', 'problem', 'solution', 'coding'),
+             ('m-a-p/CodeFeedback-Filtered-Instruction', 'query', 'answer', 'coding')]
+    for name, qk, ak, dom in specs:
+        try:
+            ds = load_dataset(name, split='train', streaming=True)
+        except Exception as e:
+            print('SKIP', name, e, file=sys.stderr)
+            continue
+        n = 0
+        for ex in ds:
+            q, a = ex.get(qk), ex.get(ak)
+            if not q or not a:
+                continue
+            msgs = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': clip(q)},
+                    {'role': 'assistant', 'content': clip(a)}]
+            out.append(row(msgs, domain_of(str(q) + str(a), dom)))
+            if len(qa_pairs) < 4000:
+                qa_pairs.append((str(q), str(a)))
+            n += 1
+            if n >= cap:
+                break
+    return out
+
+
+def src_tldr(cap, tldr_dir):
+    out = []
+    files = []
+    for sub in ('common', 'linux', 'android'):
+        files += glob.glob(os.path.join(tldr_dir, 'pages', sub, '*.md'))
+    random.shuffle(files)
+
+    def inst(cmd):
+        vals = {'path': '/sdcard/Download', 'file': 'notes.txt', 'directory': '/data/local/tmp',
+                'username': 'u0_a451', 'host': '192.168.1.10', 'port': '8080',
+                'package': 'com.android.settings', 'device': 'emulator-5554'}
+        for k, v in vals.items():
+            cmd = cmd.replace('{{' + k + '}}', v)
+        return re.sub(r'\{\{([^}]+)\}\}', r'<\1>', cmd)
+
+    for fp in files:
+        try:
+            lines = open(fp, encoding='utf-8').read().splitlines()
+        except Exception:
+            continue
+        title = next((l[2:].strip() for l in lines if l.startswith('# ')), '')
+        desc = next((l[2:].strip() for l in lines if l.startswith('> ')), '')
+        if not title:
+            continue
+        ex_desc, examples = None, []
+        for l in lines:
+            if l.startswith('- '):
+                ex_desc = l[2:].strip().rstrip(':')
+            elif l.startswith('`') and l.endswith('`') and ex_desc:
+                examples.append((ex_desc, inst(l.strip('`'))))
+        for ex_desc, cmdline in examples[:3]:
+            msgs = [{'role': 'system', 'content': SYSTEM},
+                    {'role': 'user', 'content': f'{ex_desc} (shell, {title})'},
+                    {'role': 'assistant', 'content': f'```bash\n{cmdline}\n```\n{desc}'}]
+            out.append(row(msgs, 'android' if 'android' in fp or 'adb ' in cmdline else 'linux_shell'))
+        if len(out) >= cap:
+            break
+    return out
+
+
+def synth_web_search(qa_pairs, cap):
+    """Deterministic web-search trajectories from real Q&A pairs."""
+    out = []
+    for q, a in qa_pairs[:cap]:
+        query = ' '.join(re.findall(r'[A-Za-z0-9_.#+-]+', q)[:12])
+        snippet = a[:500].replace('\n', ' ')
+        msgs = [
+            {'role': 'system', 'content': TOOL_SYSTEM},
+            {'role': 'user', 'content': q},
+            {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                {'name': 'web_search', 'arguments': {'query': query}}]})},
+            {'role': 'user', 'content': f'Tool result (web_search): {json.dumps([{"title": query, "snippet": snippet}])}'},
+            {'role': 'assistant', 'content': clip(a, 3000)},
+        ]
+        out.append(row(msgs, 'web_search'))
+    return out
+
+
+def src_local_seeds():
+    out = []
+    for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
+        for line in open(fp, encoding='utf-8'):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ex = json.loads(line)
+            except Exception:
+                continue
+            msgs = ex.get('messages') or []
+            if len(msgs) >= 2:
+                out.append(row(add_system(msgs), ex.get('domain', 'general')))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--out', default='out/heavy/train.jsonl')
+    ap.add_argument('--cap', type=int, default=20000, help='max rows per source')
+    ap.add_argument('--tldr-dir', default='out/tldr')
+    a = ap.parse_args()
+    os.makedirs(os.path.dirname(a.out), exist_ok=True)
+
+    qa_pairs = []
+    batches = []
+    for name, fn in [('seeds', lambda: src_local_seeds()),
+                     ('tldr', lambda: src_tldr(a.cap, a.tldr_dir)),
+                     ('glaive', lambda: src_glaive(a.cap)),
+                     ('xlam', lambda: src_xlam(a.cap)),
+                     ('code', lambda: src_code(a.cap, qa_pairs))]:
+        try:
+            b = fn()
+            print(f'{name}: {len(b)} rows', flush=True)
+            batches += b
+        except Exception as e:
+            print(f'FAILED {name}: {type(e).__name__}: {e}', flush=True)
+    try:
+        ws = synth_web_search(qa_pairs, 3000)
+        print(f'web_search: {len(ws)} rows', flush=True)
+        batches += ws
+    except Exception as e:
+        print('FAILED web_search:', e, flush=True)
+
+    random.shuffle(batches)
+    with open(a.out, 'w', encoding='utf-8') as f:
+        for r in batches:
+            f.write(json.dumps(r, ensure_ascii=False) + '\n')
+    chars = sum(len(json.dumps(r)) for r in batches)
+    print(f'TOTAL {len(batches)} rows, ~{chars // 4 / 1e6:.1f}M tokens, -> {a.out}', flush=True)
+
+
+if __name__ == '__main__':
+    main()
