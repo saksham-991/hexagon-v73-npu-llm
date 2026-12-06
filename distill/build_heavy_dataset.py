@@ -29,7 +29,9 @@ TOOL_SYSTEM = ("You are a coding agent with tools. Tool schema: "
                "two calls in a row add nothing, answer with what you have and state what is "
                "uncertain. If you already know the answer, do not search at all. To call a tool reply exactly with "
                '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]}. '
-               "Otherwise answer directly, cite the rank you used as [N], and stop.")
+               "Otherwise answer directly, cite the rank you used as [N], and stop. "
+               "NEVER invent a command or flag: if you are not sure it exists, first run "
+               "`<command> -h` (or --help) with run_shell and read the real usage text.")
 
 ANDROID_KW = ('android', 'termux', 'adb', 'gradle', 'compose', 'kotlin', 'apk', 'intent',
               'activity', 'viewmodel', 'magisk', 'selinux', 'fastboot', 'sm-', 'snapdragon')
@@ -456,6 +458,31 @@ def synth_needle(qa_pairs, cap):
     return out
 
 
+
+HELP_CMDS = [('find', '-name -type -mtime'), ('grep', '-r -n -E -i'), ('sed', '-i -E'),
+             ('tar', '-czf -xzf'), ('adb', 'shell push pull install'), ('ss', '-ltnp'),
+             ('systemctl', 'status restart enable'), ('curl', '-fsSL -o -H'),
+             ('git', 'log diff status'), ('pkg', 'install search list-all')]
+
+
+def synth_help_first(cap):
+    """Unknown flags -> run `<cmd> -h` first, never invent an option."""
+    out = []
+    for i in range(cap):
+        cmd, flags = HELP_CMDS[i % len(HELP_CMDS)]
+        want = flags.split()[i % len(flags.split())]
+        msgs = [
+            {'role': 'system', 'content': TOOL_SYSTEM},
+            {'role': 'user', 'content': f'Exact {cmd} command using {want} on Android? I need the real flags, not guesses.'},
+            {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                {'name': 'run_shell', 'arguments': {'command': f'{cmd} -h'}}]})},
+            {'role': 'user', 'content': f'Tool result (run_shell exit 0): usage: {cmd} [...] real flags include {flags}'},
+            {'role': 'assistant', 'content': f'Checked `{cmd} -h` first. The real flag is `{want}`: '
+                                            f'`{cmd} {want} ...` - I only use options the help text actually lists.'},
+        ]
+        out.append(row(msgs, 'help_first'))
+    return out
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -537,6 +564,12 @@ def main():
         batches += mt
     except Exception as e:
         print('FAILED multiturn:', e, flush=True)
+    try:
+        hf = synth_help_first(1200)
+        print(f'help_first: {len(hf)} rows', flush=True)
+        batches += hf
+    except Exception as e:
+        print('FAILED help_first:', e, flush=True)
     try:
         nd = synth_needle(qa_pairs, 2000)
         print(f'attention: {len(nd)} rows', flush=True)
