@@ -111,7 +111,7 @@ ENGINE_DIR = os.path.dirname(MODELS_DIR)
 # retrieved into context, and exported for the next LoRA retrain.
 try:
     from lessons import Lessons
-    LESSONS = Lessons(os.environ.get("LESSONS_PATH", os.path.join(ENGINE_DIR, "lessons.jsonl")))
+    LESSONS = Lessons(os.environ.get("LESSONS_PATH", os.path.join(ENGINE_DIR, "lessons.jsonl.xz")))
 except Exception as _e:  # never take the UI down over memory
     print("[lessons] disabled:", _e, flush=True)
     LESSONS = None
