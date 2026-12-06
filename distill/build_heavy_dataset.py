@@ -24,7 +24,10 @@ TOOL_SYSTEM = ("You are a coding agent with tools. Tool schema: "
                "the first query is always the most pinpointed (exact error string, symbol, "
                "version, command); if it returns nothing, retry with a shorter, less technical "
                "query. Read RANK 1 first and only ask for RANK 2, RANK 3 ... while you are still "
-               "unsure - stop at the first rank that answers. To call a tool reply exactly with "
+               "unsure - stop at the first rank that answers. SEARCH BUDGET: at most 3 "
+               "qwensearch calls per question unless a new call adds genuinely new evidence; if "
+               "two calls in a row add nothing, answer with what you have and state what is "
+               "uncertain. If you already know the answer, do not search at all. To call a tool reply exactly with "
                '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]}. '
                "Otherwise answer directly, cite the rank you used as [N], and stop.")
 
@@ -294,6 +297,51 @@ def synth_brevity(qa_pairs, cap):
     return out
 
 
+def synth_decision(qa_pairs, cap):
+    """Know-vs-search calibration: answer from knowledge, search once, or stop honestly."""
+    out = []
+    n = len(qa_pairs)
+    for i, (q, a) in enumerate(qa_pairs[:cap]):
+        terms = re.findall(r'[A-Za-z0-9_.#+/-]+', q)
+        pinpoint = ' '.join(terms[:10]) or q[:60]
+        broad = ' '.join(terms[:4]) or q[:30]
+        oq, oa = qa_pairs[(i + 5) % n] if n > 1 else (q, a)
+        off = _rank_block(1, 10, ' '.join(oq.split())[:70], 'https://offtopic.invalid/1', oa[:200])
+        msgs = [{'role': 'system', 'content': TOOL_SYSTEM},
+                {'role': 'user', 'content': q}]
+        pat = i % 8
+        if pat < 4 and len(a) < 400:
+            # knows it: no tool call at all
+            msgs.append({'role': 'assistant', 'content': clip(a, 800)})
+        elif pat < 6:
+            # does not know: ONE pinpoint search, then answer with the rank used
+            msgs += [
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': pinpoint, 'rank': 1}}]})},
+                {'role': 'user', 'content': 'Tool result (qwensearch): ' +
+                    _rank_block(1, 10, pinpoint[:70], 'https://relevant.invalid/1', a[:400])},
+                {'role': 'assistant', 'content': clip(a, 800) + '\n\n[1]'},
+            ]
+        else:
+            # three searches, nothing useful -> stop and say what is uncertain
+            msgs += [
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': pinpoint, 'rank': 1}}]})},
+                {'role': 'user', 'content': 'Tool result (qwensearch): {"engine":"google","total":0,"results":[]}'},
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': broad, 'rank': 1}}]})},
+                {'role': 'user', 'content': 'Tool result (qwensearch): ' + off},
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': broad + ' docs', 'rank': 1}}]})},
+                {'role': 'user', 'content': 'Tool result (qwensearch): ' + off},
+                {'role': 'assistant', 'content': ('I could not confirm this from search. From what I '
+                                                 'already know: ' + clip(a, 500) +
+                                                 '\n\nUncertain - not verified by search.')},
+            ]
+        out.append(row(msgs, 'decision'))
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -346,6 +394,12 @@ def main():
         batches += br
     except Exception as e:
         print('FAILED brevity:', e, flush=True)
+    try:
+        dc = synth_decision(qa_pairs, 2000)
+        print(f'decision: {len(dc)} rows', flush=True)
+        batches += dc
+    except Exception as e:
+        print('FAILED decision:', e, flush=True)
 
     random.shuffle(batches)
     with open(a.out, 'w', encoding='utf-8') as f:

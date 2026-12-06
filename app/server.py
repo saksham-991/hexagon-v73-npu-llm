@@ -590,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         messages, _ = self._compact(messages)
         ledger, seen = [], set()
-        max_rounds = int(os.environ.get("SEARCH_MAX_ROUNDS", "0"))  # 0 = no hard cap
+        max_rounds = int(os.environ.get("SEARCH_MAX_ROUNDS", "4"))  # hard cap per question
         max_chars = int(os.environ.get("SEARCH_LEDGER_CHARS", "7000"))
         no_progress, rounds = 0, 0
         seed = question
