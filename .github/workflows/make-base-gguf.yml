@@ -1,0 +1,57 @@
+name: make-base-gguf
+
+# Quantizes the untouched base model to Q4_0 so BASE vs TRAINED can be
+# benchmarked on the same NPU backend and the same quant.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "HF model id"
+        required: false
+        default: "Qwen/Qwen3-0.6B-Base"
+
+permissions:
+  contents: read
+
+jobs:
+  quantize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LLAMA_BUILD: b12905
+      MODEL: ${{ github.event.inputs.model || 'Qwen/Qwen3-0.6B-Base' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install transformers==4.51.3 safetensors numpy sentencepiece
+      - name: Clone llama.cpp
+        run: |
+          git clone --depth 1 --branch "$LLAMA_BUILD" https://github.com/ggml-org/llama.cpp
+          pip install -r llama.cpp/requirements.txt
+          cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DLLAMA_CURL=OFF >/dev/null
+          cmake --build llama.cpp/build -j"$(nproc)" --target llama-quantize >/dev/null
+      - name: Download, convert, quantize Q4_0
+        run: |
+          mkdir -p out
+          python3 - "$MODEL" <<'PY'
+          import sys
+          from huggingface_hub import snapshot_download
+          p = snapshot_download(sys.argv[1], allow_patterns=["*.json", "*.safetensors", "*.model", "tokenizer*"])
+          open("model_path.txt", "w").write(p)
+          PY
+          MP=$(cat model_path.txt)
+          python3 llama.cpp/convert_hf_to_gguf.py "$MP" --outtype f16 --outfile out/base-f16.gguf
+          llama.cpp/build/bin/llama-quantize out/base-f16.gguf out/base-Q4_0.gguf Q4_0
+          rm -f out/base-f16.gguf
+          ls -lh out/base-Q4_0.gguf
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: base-Q4_0
+          path: out/base-Q4_0.gguf
+          retention-days: 30
