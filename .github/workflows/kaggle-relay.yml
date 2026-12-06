@@ -1,0 +1,41 @@
+name: kaggle-relay
+
+# Kaggle kernels cannot re-dispatch themselves (no API token inside a kernel),
+# so Actions does it for them: every 6 h, if the Kaggle kernel is not running
+# or queued, push a fresh version. This keeps the 30 GPU-hours/week in use even
+# when nobody is watching. Limitation: Kaggle starts each version without the
+# previous output unless it is attached as an input, so weights do not carry
+# over automatically.
+on:
+  schedule:
+    - cron: "30 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+      KERNEL: sakshamsaxena991/npu-heavy-gpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Kaggle CLI
+        run: pip install -q kaggle
+      - name: Push a new Kaggle version if idle
+        run: |
+          st=$(kaggle kernels status "$KERNEL" 2>&1 || true)
+          echo "$st"
+          case "$st" in
+            *RUNNING*|*QUEUED*)
+              echo "kaggle kernel already active - nothing to do" ;;
+            *)
+              echo "kaggle kernel idle - pushing new version"
+              kaggle kernels push -p kaggle/ ;;
+          esac
