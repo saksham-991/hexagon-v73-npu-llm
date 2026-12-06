@@ -278,18 +278,6 @@ if not results and ls:
     except Exception:
         pass
 
-if not results and bing:
-    for bl in re.findall(r'<li class="b_algo".*?</li>', bing, re.S)[:num]:
-        am = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', bl, re.S)
-        if not am:
-            continue
-        sn = re.search(r'<p[^>]*>(.*?)</p>', bl, re.S)
-        results.append({"rank": len(results) + 1, "title": clean(am.group(2)),
-                        "url": H.unescape(am.group(1)),
-                        "snippet": clean(sn.group(1))[:400] if sn else ""})
-    if results:
-        engine = "bing"
-
 if not results:
     try:
         items = ET.fromstring(rss).findall(".//item")
@@ -303,6 +291,18 @@ if not results:
             results.append({"rank": len(results)+1, "title": t, "url": u, "snippet": s[:400]})
     if results:
         engine = "google-news"
+
+if not results and bing:
+    for bl in re.findall(r'<li class="b_algo".*?</li>', bing, re.S)[:num]:
+        am = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', bl, re.S)
+        if not am:
+            continue
+        sn = re.search(r'<p[^>]*>(.*?)</p>', bl, re.S)
+        results.append({"rank": len(results) + 1, "title": clean(am.group(2)),
+                        "url": H.unescape(am.group(1)),
+                        "snippet": clean(sn.group(1))[:400] if sn else ""})
+    if results:
+        engine = "bing"
 
 if mode == "text":
     print(f"engine: {engine or 'none'}   query: {query}")
