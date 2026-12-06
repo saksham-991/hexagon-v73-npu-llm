@@ -21,7 +21,7 @@ RANK=0
 INPUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --num) NUM="$2"; shift 2 ;;
+    --num|-n|-N) NUM="$2"; shift 2 ;;
     --rank) RANK="$2"; shift 2 ;;
     --text) MODE=text; shift ;;
     --raw) RAW=1; shift ;;
