@@ -436,7 +436,7 @@ def summarize(messages):
         "max_tokens": SUMMARY_MAX_TOKENS,
         "temperature": 0.2,
         "stream": False,
-        "chat_template_kwargs": {"enable_thinking": think},
+        "chat_template_kwargs": {"enable_thinking": False},
     }
     r = llama_json("/v1/chat/completions", payload)
     return r["choices"][0]["message"]["content"].strip()
@@ -676,7 +676,7 @@ class Handler(BaseHTTPRequestHandler):
                 "temperature": float(body.get("temperature", 0.3)),
                 "top_p": 0.9,
                 "repeat_penalty": 1.08,
-                "chat_template_kwargs": {"enable_thinking": False},
+                "chat_template_kwargs": {"enable_thinking": think},
             }
             try:
                 out = llama_json("/v1/chat/completions", payload)
