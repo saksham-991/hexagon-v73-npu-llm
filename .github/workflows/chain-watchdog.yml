@@ -1,0 +1,39 @@
+name: chain-watchdog
+
+# Keeps the self-chaining training alive: every 6 h, if no train-heavy run is
+# active, re-dispatch one resuming from the last successful adapter.
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Re-dispatch the chain if it died
+        run: |
+          info=$(gh run list -R "$GITHUB_REPOSITORY" --workflow train-heavy.yml --limit 8 \
+                   --json databaseId,status,conclusion,createdAt)
+          active=$(printf '%s' "$info" | jq '[.[]|select(.status=="in_progress" or .status=="queued" or .status=="pending")]|length')
+          newest=$(printf '%s' "$info" | jq -r '.[0].createdAt // empty')
+          last_ok=$(printf '%s' "$info" | jq -r '[.[]|select(.conclusion=="success")][0].databaseId // empty')
+          echo "active=$active newest=$newest last_ok=$last_ok"
+          if [ "$active" -gt 0 ]; then
+            echo "chain alive - nothing to do"; exit 0
+          fi
+          if [ -n "$newest" ]; then
+            age=$(( $(date +%s) - $(date -d "$newest" +%s) ))
+            echo "newest run age: ${age}s"
+            if [ "$age" -lt 900 ]; then echo "recent run - giving the chain time"; exit 0; fi
+          fi
+          echo "chain dead - restarting from $last_ok"
+          gh workflow run train-heavy.yml -R "$GITHUB_REPOSITORY" --ref LATEST \
+            -f hours=4 -f chain=10 ${last_ok:+-f resume_run_id=$last_ok}
