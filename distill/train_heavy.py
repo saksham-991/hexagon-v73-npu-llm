@@ -64,7 +64,14 @@ class DS(Dataset):
 
     def __getitem__(self, i):
         msgs = rows[i]['messages']
-        prompt = tok.apply_chat_template(msgs[:-1], tokenize=False, add_generation_prompt=True)
+        # train BOTH modes: thinking on and off, alternating per example
+        think = bool(rows[i].get('thinking', i % 2 == 0))
+        try:
+            prompt = tok.apply_chat_template(msgs[:-1], tokenize=False,
+                                             add_generation_prompt=True,
+                                             chat_template_kwargs={'enable_thinking': think})
+        except TypeError:
+            prompt = tok.apply_chat_template(msgs[:-1], tokenize=False, add_generation_prompt=True)
         answer = msgs[-1]['content'] + (tok.eos_token or '')
         p = tok(prompt, add_special_tokens=False)['input_ids']
         a = tok(answer, add_special_tokens=False)['input_ids']
