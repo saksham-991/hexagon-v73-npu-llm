@@ -34,7 +34,7 @@ resume = next((d for d in ['/kaggle/input/npu-adapter/adapter',
 print('resume from', resume or 'scratch', flush=True)
 env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True',
            RESUME_DIR=resume,
-           BASE_MODEL='Qwen/Qwen3-0.6B-Base',
+           BASE_MODEL='Qwen/Qwen3-0.6B',
            DATA='out/heavy/train.jsonl', OUT='out/heavy',
            MAXLEN='2048', BATCH='2', GRAD_ACC='16',
            LR='1e-4', LORA_R='64', TIME_BUDGET_S='36000', CHECKPOINT_S='3600',
