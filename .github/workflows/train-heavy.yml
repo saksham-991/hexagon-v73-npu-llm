@@ -1,7 +1,8 @@
 name: train-heavy
 
 # Long CPU post-training run for a <1B base model (LoRA, time-budgeted).
-# Re-dispatch with resume_run_id to continue from a previous run's adapter.
+# Each run can chain the next one, resuming from its own adapter, so the
+# model keeps improving without a human (or the tablet) in the loop.
 on:
   workflow_dispatch:
     inputs:
@@ -17,6 +18,10 @@ on:
         description: "Base model (<1B)"
         required: false
         default: "Qwen/Qwen3-0.6B-Base"
+      chain:
+        description: "Further runs to chain automatically after this one (0 = stop)"
+        required: false
+        default: "0"
 
 concurrency:
   group: train-heavy
@@ -24,7 +29,7 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
+  actions: write
 
 jobs:
   train:
@@ -82,6 +87,20 @@ jobs:
           rm -f out/heavy-f16.gguf
           ls -lh out/heavy-Q4_0.gguf
 
+      - name: Quick eval on the new GGUF (CPU, automatic)
+        run: |
+          cp scripts/qwensearch.sh /usr/local/bin/qwensearch && chmod +x /usr/local/bin/qwensearch
+          export LD_LIBRARY_PATH="$PWD/llama.cpp/build/bin"
+          nohup llama.cpp/build/bin/llama-server -m out/heavy-Q4_0.gguf -ngl 0 -t 4 \
+            -c 4096 -b 128 -ub 128 -np 1 --host 127.0.0.1 --port 8090 --jinja --no-webui \
+            > out/eval-server.log 2>&1 &
+          for i in $(seq 1 180); do
+            curl -fsS -m 1 http://127.0.0.1:8090/health >/dev/null 2>&1 && break; sleep 1
+          done
+          python3 distill/bench_mini.py --base http://127.0.0.1:8090 --label NEW --json out/bench-new.json || true
+          python3 distill/eval_search_agent.py --base http://127.0.0.1:8090 --json out/search-new.json || true
+          pkill -f 'llama-server' || true
+
       - name: Upload adapter (always)
         if: always()
         uses: actions/upload-artifact@v4
@@ -99,3 +118,19 @@ jobs:
           path: out/heavy-Q4_0.gguf
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Upload eval results
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-eval
+          path: out/*-new.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Chain the next run (resume from this adapter)
+        if: ${{ success() && inputs.chain != '0' }}
+        run: |
+          next=$(( ${{ inputs.chain }} - 1 ))
+          gh workflow run train-heavy.yml -R "$GITHUB_REPOSITORY" --ref LATEST \
+            -f hours=4 -f resume_run_id=${{ github.run_id }} -f chain=$next
+          echo "dispatched next run, chain remaining: $next"
