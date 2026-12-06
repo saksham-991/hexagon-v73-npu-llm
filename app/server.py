@@ -32,6 +32,9 @@ DROP_MODELS_DIR = os.environ.get("DROP_MODELS_DIR", "/sdcard/npu-models")
 LLAMA = os.environ.get("LLAMA_BASE", "http://127.0.0.1:8090")
 APP_PORT = int(os.environ.get("APP_PORT", "8080"))
 CTX = int(os.environ.get("CTX_SIZE", "16384"))
+# Auto-compaction threshold. 0 = half of CTX. The engine context (-c in
+# start-npu.sh) must be >= COMPACT_AT + the largest answer you allow.
+COMPACT_AT = int(os.environ.get("COMPACT_AT", "0")) or (CTX // 2)
 SUMMARY_RATIO = float(os.environ.get("SUMMARY_RATIO", "0.65"))
 SUMMARY_MAX_TOKENS = int(os.environ.get("SUMMARY_MAX_TOKENS", "700"))
 UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
@@ -516,14 +519,23 @@ class Handler(BaseHTTPRequestHandler):
             self._think_state = "think" if marker == THINK else "content"
         return out
 
-    def _compact(self, messages):
-        """Token-based compaction with a fixed reserve. Never raises, never
-        overflows: the reserve covers the summary request + the next answer,
-        so compaction cannot be triggered into a request that does not fit."""
+    def _compact(self, messages, force=False):
+        """Token-based compaction at COMPACT_AT, never mid-generation.
+
+        The trigger is the configured threshold, not the hard context wall, so
+        a 64K window with a 32K threshold compacts at 32K. `force` compacts even
+        below the threshold (used when an incoming prompt is already oversized
+        mid-prompt). Never raises, never overflows: after the summary the result
+        is checked against the hard CTX limit."""
         used = count_tokens("\n".join(m["content"] for m in messages))
         self._sse({"type": "usage", "tokens": used, "ctx": CTX})
+        if getattr(self, "_generating", False):
+            # A summary call here would interleave with the answer being
+            # streamed. Callers only compact at turn boundaries; defer anyway.
+            return messages, used
         reserve = int(os.environ.get("COMPACT_RESERVE", "2048"))
-        if used <= CTX - reserve or len(messages) <= 2:
+        trigger = min(COMPACT_AT, CTX - reserve)
+        if (not force and used <= trigger) or len(messages) <= 2:
             return messages, used
         try:
             summary = summarize(messages[:-1])
@@ -826,7 +838,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._think_buf = ""
             return tool_mode, buf
 
-        _stream(payload, guard=False)
+        self._generating = True
+        try:
+            _stream(payload, guard=False)
+        finally:
+            self._generating = False
         self._sse({"type": "done"})
 
 

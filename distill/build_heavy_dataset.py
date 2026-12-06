@@ -238,6 +238,31 @@ def src_messages(cap, name, domain):
     return out
 
 
+def synth_brevity(qa_pairs, cap):
+    """EOS discipline: answer exactly as long as asked, then stop."""
+    styles = [
+        ('Answer in one short sentence.', lambda a: a.strip().split('\n')[0][:200]),
+        ('Reply with only the command, no explanation.',
+         lambda a: next((l.strip('` ') for l in a.splitlines()
+                         if l.strip().startswith(('sudo ', 'adb ', 'pkg ', 'git ', 'curl ',
+                                                  'grep ', 'find ', 'systemctl ', 'chmod ',
+                                                  'mount ', 'ip ', 'ps '))),
+                        (a.strip().splitlines() or [''])[0][:160])),
+        ('Give the fix only. No recap, no follow-up questions.', lambda a: a.strip()[:400]),
+    ]
+    out = []
+    pool = qa_pairs[:cap]
+    for i, (q, a) in enumerate(pool):
+        inst, shorten = styles[i % len(styles)]
+        short = shorten(a)
+        if len(short) < 8:
+            continue
+        out.append(row([{'role': 'system', 'content': SYSTEM},
+                        {'role': 'user', 'content': q + '\n\n' + inst},
+                        {'role': 'assistant', 'content': short}], 'brevity'))
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -284,6 +309,12 @@ def main():
         batches += ws
     except Exception as e:
         print('FAILED web_search:', e, flush=True)
+    try:
+        br = synth_brevity(qa_pairs, 2000)
+        print(f'brevity: {len(br)} rows', flush=True)
+        batches += br
+    except Exception as e:
+        print('FAILED brevity:', e, flush=True)
 
     random.shuffle(batches)
     with open(a.out, 'w', encoding='utf-8') as f:
