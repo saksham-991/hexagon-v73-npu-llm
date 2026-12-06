@@ -8,7 +8,8 @@ permissions:
 
 env:
   LLAMACPP_REPO: ggml-org/llama.cpp
-  LLAMACPP_SHA: b54752df40e4d8e53d34ef5a598336b4e4871d39
+  # 2026-12-06 master: newer phimoe loader (Phi-tiny-MoE) + all v73 HMX fixes.
+  LLAMACPP_SHA: 845648f8a0a74c018feeb2209df046b16cb7522a
 
 jobs:
   build:
