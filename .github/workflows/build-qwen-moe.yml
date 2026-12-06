@@ -1,0 +1,78 @@
+name: build-qwen-moe
+
+# Training-free FFN expert slicing for Qwen2.5-Coder-3B-Instruct (Qwen2-MoE
+# export), same pipeline as build-vt-moe.yml. Router = gate-mean init.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "HF model id (Qwen2 architecture)"
+        required: false
+        default: "Qwen/Qwen2.5-Coder-3B-Instruct"
+      experts:
+        description: "Number of FFN expert slices (must divide intermediate_size)"
+        required: false
+        default: "16"
+      layers:
+        description: "Layers to keep (0 = all)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      LLAMA_BUILD: b12905
+      EXPERTS: ${{ github.event.inputs.experts || '16' }}
+      MODEL: ${{ github.event.inputs.model || 'Qwen/Qwen2.5-Coder-3B-Instruct' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU deps
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install transformers==4.51.3 accelerate sentencepiece safetensors numpy
+
+      - name: Clone and build llama.cpp b12905 tools
+        run: |
+          git clone --depth 1 --branch "$LLAMA_BUILD" https://github.com/ggml-org/llama.cpp
+          pip install -r llama.cpp/requirements.txt
+          cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DLLAMA_CURL=OFF >/dev/null
+          cmake --build llama.cpp/build -j"$(nproc)" --target llama-quantize >/dev/null
+
+      - name: Slice model into experts and stream blobs to Q4_0
+        run: |
+          python3 distill/vt_moe/build_vt_moe.py \
+            --model "$MODEL" \
+            --experts "$EXPERTS" \
+            --layers ${{ github.event.inputs.layers || '0' }} \
+            --out out/qwen-moe \
+            --gguf-convert llama.cpp/convert_hf_to_gguf.py \
+            --quantize-bin llama.cpp/build/bin/llama-quantize \
+            --gguf-out out/blobs-gguf
+          ls -lh out/blobs-gguf/ || true
+          du -sh out/qwen-moe out/blobs-gguf || true
+
+      - name: Convert full MoE checkpoint to Q4_0
+        run: |
+          python3 llama.cpp/convert_hf_to_gguf.py out/qwen-moe \
+            --outtype f16 --outfile out/qwen-moe-f16.gguf
+          llama.cpp/build/bin/llama-quantize out/qwen-moe-f16.gguf \
+            out/qwen-moe-Q4_0.gguf Q4_0
+          rm -f out/qwen-moe-f16.gguf
+          ls -lh out/qwen-moe-Q4_0.gguf
+
+      - name: Upload MoE GGUF
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen-moe-Q4_0
+          path: out/qwen-moe-Q4_0.gguf
+          retention-days: 30
