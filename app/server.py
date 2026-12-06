@@ -116,6 +116,26 @@ except Exception as _e:  # never take the UI down over memory
     print("[lessons] disabled:", _e, flush=True)
     LESSONS = None
 
+
+def qwen_search(query, rank=0, num=10):
+    """Google-backed search through the qwensearch CLI, one rank at a time."""
+    exe = os.environ.get("QWENSEARCH_BIN", os.path.join(ENGINE_DIR, "bin", "qwensearch"))
+    if not os.path.exists(exe):
+        exe = "qwensearch"
+    cmd = [exe, query, "--num", str(num)] + (["--rank", str(rank)] if rank else [])
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        d = json.loads((p.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        return []
+    out = []
+    for r in d.get("results") or []:
+        url = r.get("url") or ""
+        out.append({"title": r.get("title") or "", "url": url,
+                    "domain": urllib.parse.urlparse(url).netloc,
+                    "snippet": r.get("snippet") or "", "content": ""})
+    return out
+
 # Sticky, session-level expert routing. A topic is classified once; its blob
 # stays resident across follow-up questions ("what about other commands?")
 # until the topic actually changes. A 150-200M learned classifier can replace
@@ -575,6 +595,11 @@ class Handler(BaseHTTPRequestHandler):
         return messages, used
 
     @staticmethod
+    def _tool_rank(buf):
+        m = re.search(r'"rank"\s*:\s*(\d+)', buf)
+        return int(m.group(1)) if m else 0
+
+    @staticmethod
     def _tool_query(buf):
         m = (re.search(r"<parameter=query>\s*(.*?)\s*</parameter>", buf, re.S)
              or re.search(r"<parameter=query>\s*(.*?)$", buf, re.S)
@@ -677,8 +702,9 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             seed = ""
             _sp("model_query", q2)
+            rank = self._tool_rank(text)
             try:
-                results = ddg_search(q2, progress=_sp)
+                results = qwen_search(q2, rank)
             except Exception as e:
                 results = []
                 _sp("engine_error", str(e)[:120])
