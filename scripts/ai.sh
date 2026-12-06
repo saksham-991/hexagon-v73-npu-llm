@@ -19,7 +19,10 @@ declare -A MODELS=(
   [qwen-coder]="$M/qwen2.5-coder-3b-instruct-q4_0.gguf"
   [qwen3-coder]="$M/qwen2.5-coder-3b-instruct-q4_0.gguf"
   [nemotron-3b]="$M/3B-Q4_0.gguf"
+  [granite-3b-a800m]="$M/granite-3.1-3b-a800m-instruct-Q4_0.gguf"
   [qwen-0.6b-base]="$M/qwen3-0.6b-base-Q4_0.gguf"
+  [qwen3-0.6b-trained]="$M/heavy-Q4_0.gguf"
+  [heavy]="$M/heavy-Q4_0.gguf"
   [vibe-moe]="$D/moe/dl1/vibe-moe-Q4_0.gguf"
   [vibe-moe-small]="$D/moe/dl2/vibe-moe-Q4_0.gguf"
   [qwen-moe]="$D/moe/qwen/qwen-moe-Q4_0.gguf"
@@ -39,6 +42,13 @@ fi
 
 name=$1; shift
 model=${MODELS[$name]:-}
+if [ -z "$model" ]; then
+  # Accept a bare filename or a path, not only catalog names.
+  for cand in "$name" "$M/$name" "$D/draft/$name" "$D/moe/$name" "$D/moe/dl1/$name" \
+              "$D/moe/dl2/$name" "$D/moe/qwen/$name"; do
+    if [ -f "$cand" ]; then model="$cand"; break; fi
+  done
+fi
 if [ -z "$model" ]; then
   echo "ai: unknown model '$name' (try: ai list)" >&2
   exit 1
