@@ -544,7 +544,42 @@ def main():
     except Exception as e:
         print('FAILED attention:', e, flush=True)
 
-    random.shuffle(batches)
+    # drop unprompted self-directed questions from assistant turns
+    def last_asst(r):
+        return next((m['content'] for m in reversed(r['messages']) if m['role'] == 'assistant'), '')
+    def last_user(r):
+        return next((m['content'] for m in reversed(r['messages']) if m['role'] == 'user'), '')
+    before = len(batches)
+    batches = [r for r in batches
+               if not (last_asst(r).rstrip().endswith('?') and '?' not in last_user(r))]
+    print(f'self-question filter: {before} -> {len(batches)}', flush=True)
+
+    # stratified interleave by domain: every slice is domain-balanced
+    by = {}
+    for r in batches:
+        by.setdefault(r.get('domain', 'general'), []).append(r)
+    order = sorted(by)
+    for v in by.values():
+        random.shuffle(v)
+    inter = []
+    while any(by.values()):
+        for d in order:
+            if by[d]:
+                inter.append(by[d].pop())
+    batches = inter
+
+    # curated token budget (default 20M: 2-3 epochs instead of 0.6)
+    max_tokens = int(os.environ.get('MAX_TOKENS', '20000000'))
+    if max_tokens:
+        kept, chars = [], 0
+        for r in batches:
+            c = len(json.dumps(r))
+            if chars + c > max_tokens * 4:
+                break
+            kept.append(r)
+            chars += c
+        print(f'token cap: {len(batches)} -> {len(kept)} rows (~{chars // 4 / 1e6:.1f}M tokens)', flush=True)
+        batches = kept
     weights = {}
     if a.weights and os.path.exists(a.weights):
         try:
