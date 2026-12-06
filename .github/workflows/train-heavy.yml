@@ -53,17 +53,24 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install transformers==4.51.3 peft accelerate datasets sentencepiece safetensors numpy
 
-      - name: Fetch tldr pages (shell/Linux/Android command corpus)
-        run: git clone --depth 1 https://github.com/tldr-pages/tldr out/tldr
-
-      - name: Build heavy multi-domain dataset
-        run: python3 distill/build_heavy_dataset.py --out out/heavy/train.jsonl
-
       - name: Resume adapter from previous run
         if: ${{ github.event.inputs.resume_run_id != '' }}
         run: |
           gh run download "$RESUME_RUN_ID" -R "$GITHUB_REPOSITORY" -n heavy-adapter -D out/resume || true
           ls -la out/resume || true
+
+      - name: Learn what needs training more from the previous eval
+        if: ${{ github.event.inputs.resume_run_id != '' }}
+        run: |
+          gh run download "$RESUME_RUN_ID" -R "$GITHUB_REPOSITORY" -n heavy-eval -D out/preveval || true
+          python3 distill/eval_weights.py out/preveval > out/weights.json || echo '{}' > out/weights.json
+          cat out/weights.json
+
+      - name: Fetch tldr pages (shell/Linux/Android command corpus)
+        run: git clone --depth 1 https://github.com/tldr-pages/tldr out/tldr
+
+      - name: Build heavy multi-domain dataset
+        run: python3 distill/build_heavy_dataset.py --out out/heavy/train.jsonl --weights out/weights.json
 
       - name: Train (time budgeted)
         run: |

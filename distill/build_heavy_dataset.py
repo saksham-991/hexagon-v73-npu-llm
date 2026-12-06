@@ -478,6 +478,7 @@ def main():
     ap.add_argument('--out', default='out/heavy/train.jsonl')
     ap.add_argument('--cap', type=int, default=20000, help='max rows per source')
     ap.add_argument('--tldr-dir', default='out/tldr')
+    ap.add_argument('--weights', default='', help='JSON domain->factor from the previous eval')
     a = ap.parse_args()
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
 
@@ -542,6 +543,21 @@ def main():
         print('FAILED attention:', e, flush=True)
 
     random.shuffle(batches)
+    weights = {}
+    if a.weights and os.path.exists(a.weights):
+        try:
+            weights = json.load(open(a.weights))
+        except Exception:
+            weights = {}
+    if weights:
+        boosted = []
+        for r in batches:
+            f = float(weights.get(r.get('domain'), 1.0))
+            boosted.append(r)
+            for _ in range(min(2, int(round(f)) - 1)):
+                boosted.append(r)  # at most 3x per example
+        print('weights applied:', weights, f'{len(batches)} -> {len(boosted)} rows', flush=True)
+        batches = boosted
     with open(a.out, 'w', encoding='utf-8') as f:
         for r in batches:
             f.write(json.dumps(r, ensure_ascii=False) + '\n')
