@@ -44,7 +44,7 @@ jobs:
           git clone --depth 1 --branch b12905 https://github.com/ggml-org/llama.cpp /tmp/llama.cpp
           cd /tmp/llama.cpp
           sed -i 's/raise NotImplementedError("BPE pre-tokenizer was not recognized - update get_vocab_base_pre()")/return "gpt2"/' conversion/base.py
-          python convert_hf_to_gguf.py /tmp/llada300m --outfile /tmp/llada300m-f16.gguf --outtype f16
+          python convert_hf_to_gguf.py /tmp/llada300m --outfile /tmp/llada300m-f16.gguf --outtype f16 --pad-vocab
 
       - name: Build llama-quantize and quantize Q4_0
         run: |
