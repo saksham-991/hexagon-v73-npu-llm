@@ -434,6 +434,28 @@ def synth_multiturn(qa_pairs, cap):
     return out
 
 
+def synth_needle(qa_pairs, cap):
+    """Attention span: a key fact buried early must survive to the final answer."""
+    out = []
+    filler = ("The build server logs show routine entries. Path /data/local/tmp stays "
+              "writable. The queue depth is unchanged. No thermal trip was recorded. ") * 8
+    for q, a in qa_pairs[:cap]:
+        first = a.strip().splitlines()[0][:200] if a.strip() else ''
+        if len(first) < 20:
+            continue
+        key = q.strip().splitlines()[0][:120] + ' => ' + first
+        ctx = filler[:500] + '\nKEY NOTE: ' + key + '\n' + filler[500:1500]
+        msgs = [
+            {'role': 'system', 'content': 'Read the entire context before answering. '
+             'Answer only from the context, and stop when done.'},
+            {'role': 'user', 'content': ctx + '\n\nQuestion: what did the KEY NOTE say about: '
+             + q.strip()[:100]},
+            {'role': 'assistant', 'content': first},
+        ]
+        out.append(row(msgs, 'attention'))
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -512,6 +534,12 @@ def main():
         batches += mt
     except Exception as e:
         print('FAILED multiturn:', e, flush=True)
+    try:
+        nd = synth_needle(qa_pairs, 2000)
+        print(f'attention: {len(nd)} rows', flush=True)
+        batches += nd
+    except Exception as e:
+        print('FAILED attention:', e, flush=True)
 
     random.shuffle(batches)
     with open(a.out, 'w', encoding='utf-8') as f:
