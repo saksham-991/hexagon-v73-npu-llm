@@ -16,8 +16,13 @@ SYSTEM = ("You are a precise engineering assistant. Answer with exact commands, 
           "question, no generic assistant phrases.")
 
 TOOL_SYSTEM = ("You are a coding agent with tools. Tool schema: "
-               '{"web_search": {"query": "string"}, "run_shell": {"command": "string"}, '
-               '"read_file": {"path": "string"}}. To call a tool reply exactly with '
+               '{"qwensearch": {"query": "string: a search query OR an https URL"}, '
+               '"run_shell": {"command": "string"}, "read_file": {"path": "string"}}. '
+               "Use qwensearch for ALL web search and for reading any URL - never a separate "
+               "web-fetch tool. Search strategy: the first query is always the most pinpointed "
+               "(exact error string, symbol, version, command); if it returns no results, retry "
+               "with a shorter, less technical query; then read results by rank from 1 to 10 and "
+               "prefer the highest-ranked matching source. To call a tool reply exactly with "
                '{"tool_calls": [{"name": "<tool>", "arguments": {...}}]}. '
                "Otherwise answer directly and concisely.")
 
@@ -170,20 +175,50 @@ def src_tldr(cap, tldr_dir):
     return out
 
 
-def synth_web_search(qa_pairs, cap):
-    """Deterministic web-search trajectories from real Q&A pairs."""
+def synth_qwensearch(qa_pairs, cap):
+    """Deterministic qwensearch trajectories: pinpoint -> retry -> read ranks -> cite."""
     out = []
-    for q, a in qa_pairs[:cap]:
-        query = ' '.join(re.findall(r'[A-Za-z0-9_.#+-]+', q)[:12])
+    for i, (q, a) in enumerate(qa_pairs[:cap]):
+        terms = re.findall(r'[A-Za-z0-9_.#+/-]+', q)
+        pinpoint = ' '.join(terms[:10])
+        broad = ' '.join(terms[:4])
         snippet = a[:500].replace('\n', ' ')
-        msgs = [
-            {'role': 'system', 'content': TOOL_SYSTEM},
-            {'role': 'user', 'content': q},
-            {'role': 'assistant', 'content': json.dumps({'tool_calls': [
-                {'name': 'web_search', 'arguments': {'query': query}}]})},
-            {'role': 'user', 'content': f'Tool result (web_search): {json.dumps([{"title": query, "snippet": snippet}])}'},
-            {'role': 'assistant', 'content': clip(a, 3000)},
-        ]
+        result = json.dumps([{'rank': 1, 'title': pinpoint, 'url': 'https://example.invalid/1',
+                              'snippet': snippet},
+                             {'rank': 2, 'title': broad, 'url': 'https://example.invalid/2',
+                              'snippet': snippet[250:]}])
+        if i % 3 == 0:
+            # no-result first pass -> the model must broaden, then answer
+            msgs = [
+                {'role': 'system', 'content': TOOL_SYSTEM},
+                {'role': 'user', 'content': q},
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': pinpoint}}]})},
+                {'role': 'user', 'content': 'Tool result (qwensearch): {"engine":"google","results":[]}'},
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': broad}}]})},
+                {'role': 'user', 'content': f'Tool result (qwensearch): {{"engine":"google-news","results":{result}}}'},
+                {'role': 'assistant', 'content': clip(a, 3000) + '\n\nSource: [1]'},
+            ]
+        elif i % 3 == 1:
+            # URL given -> read it through qwensearch, never a web-fetch tool
+            msgs = [
+                {'role': 'system', 'content': TOOL_SYSTEM},
+                {'role': 'user', 'content': f'Read this and summarise the key points: https://example.invalid/doc{i}'},
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': f'https://example.invalid/doc{i}'}}]})},
+                {'role': 'user', 'content': f'Tool result (qwensearch): URL: https://example.invalid/doc{i}\nHTTP: 200\nTITLE: doc\n\n{snippet}'},
+                {'role': 'assistant', 'content': clip(a, 2000)},
+            ]
+        else:
+            msgs = [
+                {'role': 'system', 'content': TOOL_SYSTEM},
+                {'role': 'user', 'content': q},
+                {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                    {'name': 'qwensearch', 'arguments': {'query': pinpoint}}]})},
+                {'role': 'user', 'content': f'Tool result (qwensearch): {{"engine":"google-news","results":{result}}}'},
+                {'role': 'assistant', 'content': clip(a, 3000) + '\n\nSource: [1]'},
+            ]
         out.append(row(msgs, 'web_search'))
     return out
 
@@ -244,7 +279,7 @@ def main():
         except Exception as e:
             print(f'FAILED {name}: {type(e).__name__}: {e}', flush=True)
     try:
-        ws = synth_web_search(qa_pairs, 3000)
+        ws = synth_qwensearch(qa_pairs, 3000)
         print(f'web_search: {len(ws)} rows', flush=True)
         batches += ws
     except Exception as e:
