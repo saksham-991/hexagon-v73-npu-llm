@@ -380,6 +380,30 @@ def synth_debug_protocol(qa_pairs, cap):
     return out
 
 
+def synth_clean_turns(qa_pairs, cap):
+    """Answer and STOP: no follow-up questions, no self-interview loops."""
+    out = []
+    for q, a in qa_pairs[:cap]:
+        sents = re.split(r'(?<=[.!?])\s+', a.strip())
+        keep = []
+        for s in sents:
+            if s.strip().endswith('?'):
+                continue  # never teach it to end by interrogating the user
+            if s.strip():
+                keep.append(s.strip())
+            if len(keep) >= 3:
+                break
+        txt = ' '.join(keep).strip()
+        if len(txt) < 20:
+            continue
+        msgs = [{'role': 'system', 'content': SYSTEM + ' End your reply when the answer is '
+                 'complete; never ask the user a follow-up question.'},
+                {'role': 'user', 'content': q},
+                {'role': 'assistant', 'content': txt}]
+        out.append(row(msgs, 'clean_turn'))
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -444,6 +468,12 @@ def main():
         batches += dp
     except Exception as e:
         print('FAILED debug_protocol:', e, flush=True)
+    try:
+        ct = synth_clean_turns(qa_pairs, 3000)
+        print(f'clean_turn: {len(ct)} rows', flush=True)
+        batches += ct
+    except Exception as e:
+        print('FAILED clean_turn:', e, flush=True)
 
     random.shuffle(batches)
     with open(a.out, 'w', encoding='utf-8') as f:
