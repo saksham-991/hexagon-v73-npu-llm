@@ -38,7 +38,13 @@ env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True',
            MAXLEN='2048', BATCH='2', GRAD_ACC='16',
            LR='1e-4', LORA_R='64', TIME_BUDGET_S='36000', CHECKPOINT_S='3600')
 print('+ train', {k: env[k] for k in ('MAXLEN', 'BATCH', 'GRAD_ACC', 'TIME_BUDGET_S')}, flush=True)
-subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
+try:
+    subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
+except subprocess.CalledProcessError:
+    print('training failed - retrying with BATCH=1 (OOM fallback)', flush=True)
+    env['BATCH'] = '1'
+    env['GRAD_ACC'] = '32'
+    subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
 
 # Export Q4_0 GGUF for the NPU.
 if not os.path.isdir('llama.cpp'):
