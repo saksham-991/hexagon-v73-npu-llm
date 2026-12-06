@@ -85,6 +85,7 @@ model = AutoModelForCausalLM.from_pretrained(MODEL, torch_dtype=torch.float32,
                                             trust_remote_code=True)
 model.gradient_checkpointing_enable()
 model.enable_input_require_grads()
+model.config.use_cache = False  # required with gradient checkpointing (silences PEFT warning)
 if RESUME and os.path.isdir(RESUME):
     print('resuming adapter from', RESUME, flush=True)
     model = PeftModel.from_pretrained(model, RESUME, is_trainable=True)
