@@ -404,6 +404,36 @@ def synth_clean_turns(qa_pairs, cap):
     return out
 
 
+FOLLOWUPS = [
+    'Now give me the exact command for that.',
+    'What if it fails with permission denied?',
+    'Now do the same on Android/Termux.',
+    'Make it shorter - just the fix.',
+    'Why does that work?',
+]
+
+
+def synth_multiturn(qa_pairs, cap):
+    """Multi-turn coder-instruct: stay on topic, answer, stop - never self-interview."""
+    out = []
+    for i, (q, a) in enumerate(qa_pairs[:cap]):
+        sents = [s for s in re.split(r'(?<=[.!?])\s+', a.strip()) if s.strip() and not s.strip().endswith('?')]
+        if not sents:
+            continue
+        first = ' '.join(sents[:2])[:400]
+        second = ' '.join(sents[2:5])[:500] or sents[0][:500]
+        msgs = [
+            {'role': 'system', 'content': SYSTEM + ' Stay on the same topic across turns, end '
+             'your reply when done, and never ask the user a follow-up question.'},
+            {'role': 'user', 'content': q},
+            {'role': 'assistant', 'content': first},
+            {'role': 'user', 'content': FOLLOWUPS[i % len(FOLLOWUPS)]},
+            {'role': 'assistant', 'content': second},
+        ]
+        out.append(row(msgs, 'multiturn'))
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -437,6 +467,8 @@ def main():
                      ('xlam', lambda: src_xlam(a.cap)),
                      ('instruction_following', lambda: src_messages(
                          a.cap, 'allenai/tulu-3-sft-personas-instruction-following', 'instruction_following')),
+                     ('chat', lambda: src_messages(
+                         a.cap, 'HuggingFaceTB/smoltalk', 'chat')),
                      ('code', lambda: src_code(a.cap, qa_pairs))]:
         try:
             b = fn()
@@ -474,6 +506,12 @@ def main():
         batches += ct
     except Exception as e:
         print('FAILED clean_turn:', e, flush=True)
+    try:
+        mt = synth_multiturn(qa_pairs, 2500)
+        print(f'multiturn: {len(mt)} rows', flush=True)
+        batches += mt
+    except Exception as e:
+        print('FAILED multiturn:', e, flush=True)
 
     random.shuffle(batches)
     with open(a.out, 'w', encoding='utf-8') as f:
