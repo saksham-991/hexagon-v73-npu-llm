@@ -118,7 +118,10 @@ def main():
                 break
             name, args = call
             calls.append(str(args.get("query", "")))
-            ranks.append(int(args.get("rank", 1) or 1))
+            try:
+                ranks.append(int(args.get("rank", 1) or 1))
+            except (TypeError, ValueError):
+                ranks.append(1)  # model echoed schema text instead of a number
             msgs += [{"role": "assistant", "content": out},
                      {"role": "user", "content": "Tool result (qwensearch): " + run_tool(name, args) +
                       f"\n(rank read: {ranks[-1]}; total ranks read: {len(ranks)})"}]
