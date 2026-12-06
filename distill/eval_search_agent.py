@@ -31,6 +31,8 @@ CASES = [
     {"q": "2+2?", "search": False, "answer": ["4"]},
     {"q": "Exact command to list open ports with the owning process on Android?",
      "search": True, "query": ["ss", "lsof", "netstat"], "max_rank": 3, "answer": []},
+    {"q": "Obscure: what is the zxqv_991 kernel symbol for HTP queue depth?",
+     "search": True, "query": ["zxqv"], "max_rank": 3, "answer": []},
 ]
 
 
