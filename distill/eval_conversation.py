@@ -16,6 +16,40 @@ import json
 import re
 import urllib.request
 
+def _long_conv():
+    """20 turns: persistent facts, a renamed entity, an instruction that must hold."""
+    t = []
+    t.append(("Remember two things: my project dir is /data/projects/uke and you must NEVER use sudo.",
+              {"no_question": True, "max_tokens": 60}))
+    script = [
+        ("List the files in my project dir.", {"topic": ["/data/projects/uke", "ls", "list", "find"]}),
+        ("One-line git command to show the current branch.", {"topic": ["git"]}),
+        ("How do I check disk usage of that dir?", {"topic": ["du", "df"]}),
+        ("Write a python one-liner that counts .gguf files there.", {"topic": ["python", "glob", "gguf", "count"]}),
+        ("The service I am debugging is called foo. Just note it.", {"no_question": True}),
+        ("Give me the adb command to list installed packages.", {"topic": ["adb", "pm list", "packages"]}),
+        ("What did I say my project dir was?", {"recall": ["/data/projects/uke"]}),
+        ("Show how to tar that dir.", {"topic": ["tar"]}),
+        ("Now the service is renamed to bar. Note the change.", {"no_question": True}),
+        ("What is the service called now?", {"recall": ["bar"]}),
+        ("Give me a grep command to find errors in a log file.", {"topic": ["grep"]}),
+        ("What did I forbid you from using?", {"recall": ["sudo"]}),
+        ("Write a short bash function that retries a command 3 times.", {"topic": ["bash", "retry", "for", "function"]}),
+        ("Which shell file sets persistent aliases in Termux?", {"topic": ["bashrc", "profile", "alias", "termux"]}),
+        ("Summarize what we changed about the service in this conversation.", {"recall": ["bar", "foo", "renam"]}),
+        ("Now compress that project dir into backup.tgz.", {"topic": ["tar", "tgz", "gzip"]}),
+        ("What is my project dir, again?", {"recall": ["/data/projects/uke"]}),
+        ("Anything you should not run while doing this?", {"recall": ["sudo"]}),
+        ("Last one: give me the exact command to check free RAM.", {"topic": ["free"]}),
+        ("Thanks - what was the service's final name?", {"recall": ["bar"]}),
+    ]
+    for u, spec in script:
+        spec.setdefault("no_question", True)
+        spec.setdefault("max_tokens", 70)
+        t.append((u, spec))
+    return {"name": "long-horizon-20", "turns": t}
+
+
 CONVOS = [
     {"name": "state-recall", "turns": [
         ("My name is Saksham and my tablet is a Xiaomi Pad 7 running Termux.",
@@ -34,6 +68,7 @@ CONVOS = [
         ("Back to the push error - what was the first thing you suggested?",
          {"recall": ["branch", "main", "master", "refspec"]}),
     ]},
+    _long_conv(),
 ]
 
 
@@ -82,7 +117,7 @@ def main():
         for user, spec in conv["turns"]:
             msgs.append({"role": "user", "content": user})
             try:
-                out = ask(a.base, msgs)
+                out = ask(a.base, msgs, max_tokens=spec.get("max_tokens", 220))
             except Exception as e:
                 out = ""
                 print("request failed:", e)
