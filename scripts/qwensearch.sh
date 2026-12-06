@@ -188,7 +188,7 @@ if [ -n "${GOOGLE_CSE_API_KEY:-}" ] && [ -n "${GOOGLE_CSE_ID:-}" ]; then
   CSE=$(curl -sL --compressed --max-time 25 \
     "https://www.googleapis.com/customsearch/v1?key=${GOOGLE_CSE_API_KEY}&cx=${GOOGLE_CSE_ID}&q=${ENC}&num=${NUM}&hl=en")
 fi
-SERP=""; RSS=""
+SERP=""; RSS=""; BING=""
 if [ -z "$CSE" ]; then
   GURL="https://www.google.com/search?q=${ENC}&num=${NUM}&hl=en&gl=us&pws=0"
   if [ -n "$BROWSER" ]; then
@@ -198,11 +198,21 @@ if [ -z "$CSE" ]; then
     -H 'Accept-Language: en-US,en;q=0.9' "$GURL")
   RSS=$(curl -sL --compressed --max-time 25 -A "$UA" \
     "https://news.google.com/rss/search?q=${ENC}&hl=en-US&gl=US&ceid=US:en")
+  BING=$(curl -sL --compressed --max-time 25 -A "$UA" \
+    "https://www.bing.com/search?q=${ENC}&count=${NUM}")
+fi
+LS=""
+if [ -n "${LANGSEARCH_API_KEY:-}" ]; then
+  LSPAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"query":sys.argv[1],"count":int(sys.argv[2])}))' "$INPUT" "$NUM")
+  LS=$(curl -sL --max-time 25 -X POST "https://api.langsearch.com/v1/web-search" \
+    -H "Authorization: Bearer ${LANGSEARCH_API_KEY}" -H 'Content-Type: application/json' -d "$LSPAYLOAD")
 fi
 
 printf '%s' "$CSE" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwencse.json"
 printf '%s' "$SERP" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenserp.html"
 printf '%s' "$RSS" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenrss.xml"
+printf '%s' "$BING" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenbing.html"
+printf '%s' "$LS" > "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/qwenls.json"
 MODE="$MODE" NUM="$NUM" RANK="$RANK" QUERY="$INPUT" python3 - <<'PY'
 import html as H, json, os, re, sys, urllib.parse
 import xml.etree.ElementTree as ET
@@ -214,6 +224,8 @@ def slurp(name):
     except OSError:
         return ""
 serp, rss, cse = slurp("qwenserp.html"), slurp("qwenrss.xml"), slurp("qwencse.json")
+bing = slurp("qwenbing.html")
+ls = slurp("qwenls.json")
 mode = os.environ["MODE"]; num = int(os.environ["NUM"]); query = os.environ["QUERY"]
 tag = re.compile(r"<[^>]+>")
 def clean(s):
@@ -268,6 +280,28 @@ if not results:
             results.append({"rank": len(results)+1, "title": t, "url": u, "snippet": s[:400]})
     if results:
         engine = "google-news"
+
+if not results and ls:
+    try:
+        for it in ((json.loads(ls).get("data") or {}).get("webPages") or {}).get("value", [])[:num]:
+            results.append({"rank": len(results) + 1, "title": it.get("name", ""),
+                            "url": it.get("url", ""), "snippet": (it.get("snippet") or "")[:400]})
+        if results:
+            engine = "langsearch"
+    except Exception:
+        pass
+
+if not results and bing:
+    for bl in re.findall(r'<li class="b_algo".*?</li>', bing, re.S)[:num]:
+        am = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', bl, re.S)
+        if not am:
+            continue
+        sn = re.search(r'<p[^>]*>(.*?)</p>', bl, re.S)
+        results.append({"rank": len(results) + 1, "title": clean(am.group(2)),
+                        "url": H.unescape(am.group(1)),
+                        "snippet": clean(sn.group(1))[:400] if sn else ""})
+    if results:
+        engine = "bing"
 
 if mode == "text":
     print(f"engine: {engine or 'none'}   query: {query}")
