@@ -241,6 +241,14 @@ def synth_qwensearch(qa_pairs, cap):
                         {'name': 'qwensearch', 'arguments': {'query': pinpoint, 'rank': 3}}]})},
                     {'role': 'user', 'content': 'Tool result (qwensearch): ' + _rank_block(3, total, *rel)},
                 ]
+            if pat in (1, 6):
+                # open the exact URL of the chosen rank before answering
+                msgs += [
+                    {'role': 'assistant', 'content': json.dumps({'tool_calls': [
+                        {'name': 'qwensearch', 'arguments': {'query': rel[1]}}]})},
+                    {'role': 'user', 'content': f'Tool result (qwensearch): URL: {rel[1]}\nHTTP: 200\n'
+                                                f'TITLE: {rel[0]}\n\n{rel[2][:600]}'},
+                ]
             msgs.append({'role': 'assistant', 'content': clip(a, 1500) + f'\n\n[{read}]'})
         out.append(row(msgs, 'web_search'))
     return out
