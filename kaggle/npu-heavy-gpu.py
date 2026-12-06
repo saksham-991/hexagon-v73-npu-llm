@@ -21,6 +21,7 @@ sh('pip install -q transformers==4.51.3 peft accelerate datasets sentencepiece s
 # Kaggle ships an old torchao that peft refuses to import; we never use it.
 sh('pip uninstall -y -q torchao || true')
 sh('git clone --depth 1 https://github.com/tldr-pages/tldr out/tldr || true')
+os.environ['MAX_TOKENS'] = '60000000'
 sh('mkdir -p out/heavy')
 
 # Multi-domain SFT mix: tool calls, qwensearch rank-by-rank, shell/Linux/Android,
@@ -36,7 +37,8 @@ env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True',
            BASE_MODEL='Qwen/Qwen3-0.6B-Base',
            DATA='out/heavy/train.jsonl', OUT='out/heavy',
            MAXLEN='2048', BATCH='2', GRAD_ACC='16',
-           LR='1e-4', LORA_R='64', TIME_BUDGET_S='36000', CHECKPOINT_S='3600')
+           LR='1e-4', LORA_R='64', TIME_BUDGET_S='36000', CHECKPOINT_S='3600',
+           TOKEN_BUDGET='180000000', EPOCHS_CAP='3')
 print('+ train', {k: env[k] for k in ('MAXLEN', 'BATCH', 'GRAD_ACC', 'TIME_BUDGET_S')}, flush=True)
 try:
     subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)

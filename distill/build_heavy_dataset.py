@@ -640,6 +640,29 @@ def main():
                 boosted.append(r)  # at most 3x per example
         print('weights applied:', weights, f'{len(batches)} -> {len(boosted)} rows', flush=True)
         batches = boosted
+    # diversity report + capacity sanity (printed on the runner, not guessed)
+    cmds = {}
+    for r in batches:
+        for m in r['messages']:
+            if m['role'] == 'assistant':
+                for c in re.findall(r'^\s*([a-z][a-z0-9_.-]{1,20})\b', m['content'], re.M):
+                    cmds[c] = cmds.get(c, 0) + 1
+    top = sorted(cmds.items(), key=lambda x: -x[1])[:20]
+
+    def _tri(s):
+        ws = re.findall(r'[a-z]+', s.lower())
+        return {tuple(ws[i:i + 3]) for i in range(max(0, len(ws) - 2))}
+    sample = batches[:2000]
+    tri = [_tri(' '.join(m['content'] for m in r['messages'])) for r in sample]
+    alltri = set().union(*tri) if tri else set()
+    total = sum(len(t) for t in tri)
+    est = sum(len(json.dumps(r)) for r in batches) // 4
+    print('DIVERSITY REPORT', flush=True)
+    print(' unique_tokens ~', est, flush=True)
+    print(' top-20 commands:', top, flush=True)
+    print(f' trigram uniqueness: {len(alltri) / max(1, total):.3f} '
+          f'({len(alltri)} unique / {total} total)', flush=True)
+
     with open(a.out, 'w', encoding='utf-8') as f:
         for r in batches:
             f.write(json.dumps(r, ensure_ascii=False) + '\n')

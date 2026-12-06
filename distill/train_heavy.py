@@ -29,6 +29,8 @@ MAX_ROWS = int(os.environ.get('MAX_ROWS', '0'))
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 DTYPE = torch.float16 if DEVICE == 'cuda' else torch.float32
 BATCH = int(os.environ.get('BATCH', '8' if DEVICE == 'cuda' else '1'))
+TOKEN_BUDGET = int(os.environ.get('TOKEN_BUDGET', '0'))
+EPOCHS_CAP = float(os.environ.get('EPOCHS_CAP', '0'))
 
 if DEVICE == 'cpu':
     torch.set_num_threads(WORKERS)
@@ -105,6 +107,12 @@ else:
         target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj',
                         'gate_proj', 'up_proj', 'down_proj']))
 model.print_trainable_parameters()
+n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
+_est = sum(len(json.dumps(r)) for r in rows) // 4
+print(f'capacity check: trainable={n_train} unique_tokens~{_est} '
+      f'ratio={n_train / max(1, _est):.3f}', flush=True)
+if _est and n_train / _est > 10:
+    raise SystemExit('ABORT: trainable_params/unique_tokens > 10')
 model = model.to(DEVICE)
 model.train()
 
@@ -137,7 +145,8 @@ def checkpoint():
           f'({tokens / max(1.0, time.time() - t0):.1f} tok/s)', flush=True)
 
 
-while time.time() - t0 < TIME_BUDGET:
+stop = False
+while time.time() - t0 < TIME_BUDGET and not stop:
     for batch in dl:
         batch = {k: v.to(DEVICE) for k, v in batch.items()}
         with torch.autocast(device_type=DEVICE, dtype=DTYPE, enabled=(DEVICE == 'cuda')):
@@ -163,6 +172,12 @@ while time.time() - t0 < TIME_BUDGET:
             checkpoint()
             last_ckpt = time.time()
         if time.time() - t0 >= TIME_BUDGET:
+            break
+        if TOKEN_BUDGET and tokens >= TOKEN_BUDGET:
+            stop = True
+            break
+        if EPOCHS_CAP and step * BATCH >= EPOCHS_CAP * len(rows):
+            stop = True
             break
 
 checkpoint()
