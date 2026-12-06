@@ -21,14 +21,14 @@ TOOL_SYSTEM = ("You are a coding agent with tools. Tool schema: "
                "otherwise answer and cite [N].")
 
 CASES = [
-    {"q": "What is the capital of France?", "search": False, "answer": ["paris"]},
+    {"q": "What is the capital of France?", "search": False, "answer": ["paris"], "maxlen": 150},
     {"q": "Which Termux package runs Linux distros without root?",
      "search": True, "query": ["proot"], "max_rank": 3, "answer": []},
     {"q": "In llama.cpp, which file implements the Hexagon backend queue?",
      "search": True, "query": ["hexagon"], "max_rank": 4, "answer": []},
     {"q": "Read https://en.wikipedia.org/wiki/Qualcomm_Hexagon and say who makes Hexagon.",
      "search": True, "query": ["http"], "max_rank": 2, "answer": []},
-    {"q": "2+2?", "search": False, "answer": ["4"]},
+    {"q": "2+2?", "search": False, "answer": ["4"], "maxlen": 20},
     {"q": "Exact command to list open ports with the owning process on Android?",
      "search": True, "query": ["ss", "lsof", "netstat"], "max_rank": 3, "answer": []},
     {"q": "Obscure: what is the zxqv_991 kernel symbol for HTP queue depth?",
@@ -93,7 +93,10 @@ def score(case, calls, ranks, answer):
     s["rank_order_ok"] = ranks == sorted(ranks) and (not ranks or ranks[0] == 1)
     s["rank_budget_ok"] = len(ranks) <= case.get("max_rank", 10)
     low = answer.lower()
-    s["answer_ok"] = all(t.lower() in low for t in case.get("answer", []))
+    concise = len(answer.strip()) <= case.get("maxlen", 400)
+    s["answer_ok"] = (all(t.lower() in low for t in case.get("answer", []))
+                      and concise and bool(answer.strip())
+                      if case.get("answer") else True)
     return s
 
 
