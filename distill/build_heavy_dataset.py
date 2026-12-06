@@ -479,8 +479,10 @@ def main():
     ap.add_argument('--cap', type=int, default=20000, help='max rows per source')
     ap.add_argument('--tldr-dir', default='out/tldr')
     ap.add_argument('--weights', default='', help='JSON domain->factor from the previous eval')
+    ap.add_argument('--seed', type=int, default=1337, help='shuffle seed (use the run id so each run sees new data)')
     a = ap.parse_args()
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
+    random.seed(a.seed)
 
     qa_pairs = []
     batches = []

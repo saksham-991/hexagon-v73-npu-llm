@@ -70,13 +70,14 @@ jobs:
         run: git clone --depth 1 https://github.com/tldr-pages/tldr out/tldr
 
       - name: Build heavy multi-domain dataset
-        run: python3 distill/build_heavy_dataset.py --out out/heavy/train.jsonl --weights out/weights.json
+        run: python3 distill/build_heavy_dataset.py --out out/heavy/train.jsonl --weights out/weights.json --seed "$GITHUB_RUN_ID"
 
       - name: Train (time budgeted)
         run: |
           export RESUME_DIR=""
           [ -d out/resume/adapter ] && export RESUME_DIR=out/resume/adapter
           export TIME_BUDGET_S=$(( HOURS * 3600 ))
+          export SEED="$GITHUB_RUN_ID"
           python3 distill/train_heavy.py
 
       - name: Clone and build llama.cpp quantizer

@@ -32,8 +32,9 @@ BATCH = int(os.environ.get('BATCH', '8' if DEVICE == 'cuda' else '1'))
 
 if DEVICE == 'cpu':
     torch.set_num_threads(WORKERS)
-random.seed(1337)
-torch.manual_seed(1337)
+SEED = int(os.environ.get('SEED', '1337'))
+random.seed(SEED)
+torch.manual_seed(SEED)
 
 tok = AutoTokenizer.from_pretrained(MODEL, trust_remote_code=True)
 if tok.pad_token is None:
@@ -109,10 +110,12 @@ model.train()
 
 dl = DataLoader(DS(), batch_size=BATCH, shuffle=True, collate_fn=collate,
                 num_workers=2, persistent_workers=False)
+EFF_LR = LR * (0.5 if RESUME else 1.0)   # resumed runs fine-tune, not restart
+WARMUP = 20 if RESUME else 200
 opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
-                       lr=LR, weight_decay=0.01)
+                       lr=EFF_LR, weight_decay=0.01)
 sched = torch.optim.lr_scheduler.LambdaLR(
-    opt, lambda s: min(1.0, (s + 1) / 200) * max(0.1, 1 - s / 20000))
+    opt, lambda s: min(1.0, (s + 1) / WARMUP) * max(0.1, 1 - s / 20000))
 scaler = torch.amp.GradScaler('cuda', enabled=(DEVICE == 'cuda'))
 
 os.makedirs(OUT, exist_ok=True)
