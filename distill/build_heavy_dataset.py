@@ -342,6 +342,32 @@ def synth_decision(qa_pairs, cap):
     return out
 
 
+def synth_debug_protocol(qa_pairs, cap):
+    """4-stage thinking: AUDIT -> DEBUG -> REINFORCE -> FIX, no retry loops."""
+    out = []
+    for i, (q, a) in enumerate(qa_pairs[:cap]):
+        first = q.strip().splitlines()[0][:160] if q.strip() else 'unknown'
+        if i % 5 == 4:
+            body = (f"AUDIT: The report is: {first}\n"
+                    f"DEBUG: I cannot see the failing environment, logs or exact error text, "
+                    f"so any 'fix' would be a guess.\n"
+                    f"REINFORCE: No - guessing would make it worse and I would loop retrying.\n"
+                    f"FIX: Stop. What I can say with what I know:\n{clip(a, 400)}\n"
+                    f"To actually fix it I need: the exact command, its full error output, "
+                    f"and the environment (OS, shell, versions).")
+        else:
+            body = (f"AUDIT: The problem is: {first}\n"
+                    f"DEBUG: The root cause is the constraint stated in the question; "
+                    f"the answer must address exactly that, not a generic version of it.\n"
+                    f"REINFORCE: Yes - the fix below is checkable. Apply it once, verify, "
+                    f"and do not retry the same failed step.\n"
+                    f"FIX:\n{clip(a, 800)}")
+        out.append(row([{'role': 'system', 'content': SYSTEM},
+                        {'role': 'user', 'content': q},
+                        {'role': 'assistant', 'content': body}], 'debug_protocol'))
+    return out
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -400,6 +426,12 @@ def main():
         batches += dc
     except Exception as e:
         print('FAILED decision:', e, flush=True)
+    try:
+        dp = synth_debug_protocol(qa_pairs, 1500)
+        print(f'debug_protocol: {len(dp)} rows', flush=True)
+        batches += dp
+    except Exception as e:
+        print('FAILED debug_protocol:', e, flush=True)
 
     random.shuffle(batches)
     with open(a.out, 'w', encoding='utf-8') as f:
