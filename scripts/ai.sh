@@ -40,10 +40,14 @@ name=$1; shift
 model=${MODELS[$name]:-}
 if [ -z "$model" ]; then
   # Accept a bare filename or a path, not only catalog names.
-  for cand in "$name" "$M/$name" "$D/draft/$name" "$D/moe/$name" "$D/moe/dl1/$name" \
-              "$D/moe/dl2/$name" "$D/moe/qwen/$name"; do
+  for cand in "$name" "$name.gguf" "$M/$name" "$M/$name.gguf" "$D/draft/$name" \
+              "$D/moe/$name" "$D/moe/dl1/$name" "$D/moe/dl2/$name" "$D/moe/qwen/$name"; do
     if [ -f "$cand" ]; then model="$cand"; break; fi
   done
+  # fuzzy match a gguf in the current directory (ai qwen -> ./qwen3-...gguf)
+  if [ -z "$model" ]; then
+    model=$(find . -maxdepth 1 -iname "*${name}*.gguf" 2>/dev/null | head -1)
+  fi
 fi
 if [ -z "$model" ]; then
   echo "ai: unknown model '$name' (try: ai list)" >&2
