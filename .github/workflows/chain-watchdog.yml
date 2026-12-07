@@ -20,11 +20,13 @@ jobs:
     steps:
       - name: Re-dispatch the chain if it died
         run: |
-          info=$(gh run list -R "$GITHUB_REPOSITORY" --workflow train-heavy.yml --limit 8 \
-                   --json databaseId,status,conclusion,createdAt)
-          active=$(printf '%s' "$info" | jq '[.[]|select(.status=="in_progress" or .status=="queued" or .status=="pending")]|length')
-          newest=$(printf '%s' "$info" | jq -r '.[0].createdAt // empty')
-          last_ok=$(printf '%s' "$info" | jq -r '[.[]|select(.conclusion=="success")][0].databaseId // empty')
+          # Look at ALL recent train-heavy runs, not just the last 8: cancelled
+          # attempts can push the last successful adapter out of a short list.
+          gh run list -R "$GITHUB_REPOSITORY" --workflow train-heavy.yml --limit 100 \
+            --json databaseId,status,conclusion,createdAt > /tmp/heavy-runs.json
+          active=$(jq '[.[]|select(.status=="in_progress" or .status=="queued" or .status=="pending")]|length' /tmp/heavy-runs.json)
+          newest=$(jq -r '[.[].createdAt]|max // empty' /tmp/heavy-runs.json)
+          last_ok=$(jq -r '([.[]|select(.conclusion=="success")]|sort_by(.createdAt)|reverse)[0].databaseId // empty' /tmp/heavy-runs.json)
           echo "active=$active newest=$newest last_ok=$last_ok"
           if [ "$active" -gt 0 ]; then
             echo "chain alive - nothing to do"; exit 0
@@ -34,6 +36,8 @@ jobs:
             echo "newest run age: ${age}s"
             if [ "$age" -lt 900 ]; then echo "recent run - giving the chain time"; exit 0; fi
           fi
-          echo "chain dead - restarting from $last_ok"
-          gh workflow run train-heavy.yml -R "$GITHUB_REPOSITORY" --ref LATEST \
-            -f hours=4 -f chain=10 ${last_ok:+-f resume_run_id=$last_ok}
+          args="-f hours=4 -f chain=10"
+          if [ -n "$last_ok" ]; then args="$args -f resume_run_id=$last_ok"; fi
+          echo "chain dead - restarting from ${last_ok:-scratch}"
+          # shellcheck disable=SC2086
+          gh workflow run train-heavy.yml -R "$GITHUB_REPOSITORY" --ref LATEST $args
