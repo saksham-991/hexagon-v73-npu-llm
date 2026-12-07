@@ -7,7 +7,7 @@ Each source is wrapped in try/except: one renamed dataset never kills the run.
 
 Domains: coding, tool_calling, web_search, linux/shell, android, systems.
 """
-import argparse, glob, hashlib, json, os, random, re, sys
+import argparse, glob, hashlib, json, os, random, re, subprocess, sys
 
 random.seed(1337)
 
@@ -483,6 +483,184 @@ def synth_help_first(cap):
         out.append(row(msgs, 'help_first'))
     return out
 
+# Every snippet below is executed at build time; only passing code is emitted.
+RUNNABLE_TASKS = [
+    ('Add two integers a and b.',
+     'def add(a, b):\n    return a + b',
+     'assert add(2, 3) == 5 and add(-1, 1) == 0', 'print(add(2, 3))'),
+    ('Return True when a string is a palindrome.',
+     "def is_palindrome(s):\n    return s == s[::-1]",
+     "assert is_palindrome('level') and not is_palindrome('hello')", "print(is_palindrome('level'))"),
+    ('Count whitespace-separated words in a string.',
+     "def count_words(s):\n    return len(s.split())",
+     "assert count_words('a  b') == 2 and count_words('') == 0", "print(count_words('a  b'))"),
+    ('Clamp v into [lo, hi].',
+     'def clamp(v, lo, hi):\n    return max(lo, min(v, hi))',
+     'assert clamp(5, 0, 3) == 3 and clamp(-1, 0, 3) == 0', 'print(clamp(5, 0, 3))'),
+    ('Remove duplicates from a list and return it sorted.',
+     'def dedup(xs):\n    return sorted(set(xs))',
+     'assert dedup([3, 1, 3, 2]) == [1, 2, 3]', 'print(dedup([3, 1, 3, 2]))'),
+    ('Retry a zero-argument function up to n times, then re-raise.',
+     'def retry(fn, n=3):\n'
+     '    for i in range(n):\n'
+     '        try:\n            return fn()\n'
+     '        except Exception:\n            if i == n - 1:\n                raise',
+     "calls = {'n': 0}\n"
+     'def flaky():\n'
+     "    calls['n'] += 1\n"
+     "    if calls['n'] < 3: raise ValueError('x')\n"
+     "    return 'ok'\n"
+     "assert retry(flaky, 3) == 'ok' and calls['n'] == 3", "print(retry(lambda: 42))"),
+    ('Return the first n FizzBuzz values as a list of strings.',
+     "def fizzbuzz(n):\n    return ['FizzBuzz' if i % 15 == 0 else 'Fizz' if i % 3 == 0 "
+     "else 'Buzz' if i % 5 == 0 else str(i) for i in range(1, n + 1)]",
+     "assert fizzbuzz(15)[14] == 'FizzBuzz' and fizzbuzz(3)[0] == '1'", 'print(fizzbuzz(15))'),
+    ('Count log lines containing the word ERROR.',
+     "def count_errors(lines):\n    return sum(1 for line in lines if 'ERROR' in line)",
+     "assert count_errors(['ok', 'ERROR x', 'ERROR y']) == 2", "print(count_errors(['ERROR x']))"),
+    ('Compute the nth Fibonacci number iteratively.',
+     'def fib(n):\n    a, b = 0, 1\n    for _ in range(n): a, b = b, a + b\n    return a',
+     'assert fib(10) == 55 and fib(0) == 0', 'print(fib(10))'),
+    ('Parse an integer string, returning a default on failure.',
+     'def safe_int(s, default=0):\n'
+     '    try:\n        return int(s)\n    except (TypeError, ValueError):\n        return default',
+     "assert safe_int('42') == 42 and safe_int('x', 7) == 7", "print(safe_int('42'))"),
+    ('Flatten a nested list of arbitrary depth.',
+     'def flatten(xs):\n'
+     '    out = []\n'
+     '    for x in xs:\n'
+     '        out += flatten(x) if isinstance(x, list) else [x]\n'
+     '    return out',
+     'assert flatten([1, [2, [3]], 4]) == [1, 2, 3, 4]', 'print(flatten([1, [2, [3]]]))'),
+    ('Parse key=value lines into a dict, ignoring blank lines.',
+     'def parse_kv(text):\n'
+     '    out = {}\n'
+     '    for line in text.splitlines():\n'
+     "        if '=' in line:\n            k, v = line.split('=', 1)\n            out[k.strip()] = v.strip()\n"
+     '    return out',
+     "assert parse_kv('a = 1\\n\\nb=2') == {'a': '1', 'b': '2'}", "print(parse_kv('a=1'))"),
+    ('Format seconds as HH:MM:SS.',
+     "def hms(seconds):\n    return '%02d:%02d:%02d' % (seconds // 3600, seconds % 3600 // 60, seconds % 60)",
+     "assert hms(3661) == '01:01:01' and hms(0) == '00:00:00'", 'print(hms(3661))'),
+]
+
+
+def synth_runnable_code(cap):
+    """Complete, executable Python answers - no placeholders, no stubs."""
+    out = []
+    for task, code, test, demo in RUNNABLE_TASKS[:cap]:
+        program = code.rstrip() + "\n\nif __name__ == '__main__':\n    " + demo + '\n'
+        try:
+            a = subprocess.run([sys.executable, '-c', program], capture_output=True,
+                               text=True, timeout=8)
+            b = subprocess.run([sys.executable, '-c', code + '\n' + test], capture_output=True,
+                               text=True, timeout=8)
+            if a.returncode or b.returncode:
+                continue
+        except Exception:
+            continue
+        msgs = [
+            {'role': 'system', 'content': SYSTEM + ' Return ONE complete Python program in a '
+             '```python block. No placeholders and no incomplete snippets. Include a runnable '
+             '__main__ demo that needs no arguments.'},
+            {'role': 'user', 'content': task + '\n\nIt must pass: ' + test},
+            {'role': 'assistant', 'content': '```python\n' + program.rstrip() + '\n```'},
+        ]
+        out.append(row(msgs, 'runnable_code'))
+    return out
+
+
+TOOL_FACTS = [
+    ('Which Termux package runs Linux distros without root?', 'termux proot-distro no root',
+     'proot-distro runs Linux distros in Termux without root.'),
+    ('In llama.cpp, which file implements the Hexagon backend queue?',
+     'llama.cpp ggml-hexagon.cpp Hexagon backend queue',
+     'ggml-hexagon.cpp implements the Hexagon backend queue.'),
+    ('Read https://en.wikipedia.org/wiki/Qualcomm_Hexagon and say who makes Hexagon.',
+     'https://en.wikipedia.org/wiki/Qualcomm_Hexagon',
+     'Qualcomm makes Hexagon DSPs.'),
+    ('Exact command to list open ports with the owning process on Android?',
+     'Android list open ports owning process ss lsof',
+     'Use `ss -ltnp` or `lsof -i` to list ports with owning processes.'),
+    ('What is the context length of Qwen3-0.6B?', 'Qwen3-0.6B context length 32768',
+     'Qwen3-0.6B supports 32768 tokens of context.'),
+    ('Which llama.cpp flag pins inference to the Hexagon NPU?',
+     'llama.cpp --device HTP0 -ngl 99 Hexagon NPU flag',
+     'Use `--device HTP0 -ngl 99` to run on the Hexagon NPU.'),
+    ('How do I shallow-clone a git repository?', 'git shallow clone --depth 1',
+     'Use `git clone --depth 1 <url>` for a shallow clone.'),
+    ('Which Termux command searches for an installed package?',
+     'termux pkg search installed package command',
+     'Use `pkg search <name>` to find a Termux package.'),
+    ('How do I list files with sizes in Termux?', 'termux ls list files command',
+     'Use `ls -la` to list files with details.'),
+    ('Exact git command to show the current branch?', 'git show current branch command',
+     'Use `git branch --show-current`.'),
+    ('How do I check free RAM on Android?', 'Android check free RAM command',
+     'Use `free -h` to show free RAM.'),
+    ('Which command archives a directory as a .tgz?', 'tar create tgz archive directory command',
+     'Use `tar -czf out.tgz dir/`.'),
+    ('How do I grep recursively with line numbers?', 'grep recursive line number command',
+     'Use `grep -rn "pattern" dir/`.'),
+    ('How do I find files modified in the last day?', 'find files modified last day command',
+     'Use `find . -mtime -1`.'),
+    ('Which shell file sets persistent aliases in Termux?', 'Termux bashrc aliases file',
+     '`~/.bashrc` sets persistent aliases.'),
+    ('How do I install a package in Termux?', 'termux pkg install command',
+     'Use `pkg install <package>`.'),
+    ('Which command shows open files for a process on Linux?',
+     'lsof list open files process command', 'Use `lsof -p <pid>`.'),
+    ('How do I count lines in a file?', 'wc count lines file command',
+     'Use `wc -l <file>`.'),
+    ('Which curl flag follows redirects?', 'curl follow redirects -L flag',
+     'Use `curl -L` to follow redirects.'),
+]
+
+
+def synth_exact_tooljson(cap):
+    """Exact tool-call JSON, rank-1-first, and no-search answers."""
+    out = []
+    for i, (q, query, fact) in enumerate(TOOL_FACTS):
+        call = json.dumps({'tool_calls': [{'name': 'qwensearch',
+                                           'arguments': {'query': query}}]}, ensure_ascii=False)
+        tool = f'[1] fact {i + 1}\n    https://example.org/r/{i + 1}\n    {fact}'
+        out.append(row([
+            {'role': 'system', 'content': TOOL_SYSTEM},
+            {'role': 'user', 'content': q},
+            {'role': 'assistant', 'content': call},
+            {'role': 'user', 'content': 'Tool result (qwensearch): ' + tool +
+             '\n(rank read: 1; total ranks read: 1)'},
+            {'role': 'assistant', 'content': fact + ' [1]'},
+        ], 'tool_exact'))
+        # Rank 1 was insufficient -> read rank 2 before answering.
+        call1 = json.dumps({'tool_calls': [{'name': 'qwensearch',
+                                            'arguments': {'query': query}}]}, ensure_ascii=False)
+        call2 = json.dumps({'tool_calls': [{'name': 'qwensearch',
+                                            'arguments': {'query': query, 'rank': 2}}]},
+                           ensure_ascii=False)
+        out.append(row([
+            {'role': 'system', 'content': TOOL_SYSTEM},
+            {'role': 'user', 'content': q},
+            {'role': 'assistant', 'content': call1},
+            {'role': 'user', 'content': 'Tool result (qwensearch): [1] unrelated\n'
+             '    https://example.org/r/0\n    No answer here.\n'
+             '(rank read: 1; total ranks read: 1)'},
+            {'role': 'assistant', 'content': call2},
+            {'role': 'user', 'content': 'Tool result (qwensearch): [2] answer\n'
+             f'    https://example.org/r/{i + 1}\n    {fact}\n'
+             '(rank read: 2; total ranks read: 2)'},
+            {'role': 'assistant', 'content': fact + ' [2]'},
+        ], 'tool_exact'))
+    for q, a in [('2+2?', '4'), ('What is the capital of France?', 'Paris.'),
+                 ('Print the first line of a file in bash.', '`head -n 1 <file>`')]:
+        out.append(row([
+            {'role': 'system', 'content': TOOL_SYSTEM},
+            {'role': 'user', 'content': q},
+            {'role': 'assistant', 'content': a},
+        ], 'tool_exact'))
+    return out[:cap]
+
+
 def src_local_seeds():
     out = []
     for fp in glob.glob(os.path.join(os.path.dirname(__file__), 'seeds', '*.jsonl')):
@@ -576,6 +754,18 @@ def main():
         batches += nd
     except Exception as e:
         print('FAILED attention:', e, flush=True)
+    try:
+        rc = synth_runnable_code(600)
+        print(f'runnable_code: {len(rc)} rows', flush=True)
+        batches += rc
+    except Exception as e:
+        print('FAILED runnable_code:', e, flush=True)
+    try:
+        tj = synth_exact_tooljson(600)
+        print(f'tool_exact: {len(tj)} rows', flush=True)
+        batches += tj
+    except Exception as e:
+        print('FAILED tool_exact:', e, flush=True)
 
     # drop unprompted self-directed questions from assistant turns
     def last_asst(r):
