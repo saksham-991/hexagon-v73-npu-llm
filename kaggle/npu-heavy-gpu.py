@@ -43,9 +43,13 @@ print('+ train', {k: env[k] for k in ('MAXLEN', 'BATCH', 'GRAD_ACC', 'TIME_BUDGE
 try:
     subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
 except subprocess.CalledProcessError:
-    print('training failed - retrying with BATCH=1 (OOM fallback)', flush=True)
+    print('training failed - retrying with BATCH=1 from the last checkpoint', flush=True)
     env['BATCH'] = '1'
     env['GRAD_ACC'] = '32'
+    if os.path.isdir('out/heavy/adapter'):
+        # train_heavy.py checkpoints into OUT/adapter every CHECKPOINT_S seconds;
+        # resuming there avoids burning the GPU budget again from scratch.
+        env['RESUME_DIR'] = 'out/heavy/adapter'
     subprocess.run(['python3', 'repo/distill/train_heavy.py'], env=env, check=True)
 
 # Export Q4_0 GGUF for the NPU.
