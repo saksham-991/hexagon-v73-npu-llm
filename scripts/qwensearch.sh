@@ -5,10 +5,11 @@
 #   qwensearch "query" [--num N] [--rank N] [--text]
 #   qwensearch https://example.com/page [--raw] [--links] [--max-chars N]
 #
-# Search mode uses Google only. google.com refuses non-JS clients, so:
-#   - set GOOGLE_CSE_API_KEY + GOOGLE_CSE_ID (or put them in
-#     ~/npu-runtime/search.env) for real Google web ranking, otherwise
-#   - Google News RSS (still Google) is the last resort.
+# Search mode uses Google CSE when GOOGLE_CSE_API_KEY + GOOGLE_CSE_ID are set
+# (in ~/npu-runtime/search.env or the environment). Without CSE keys it falls
+# back to LangSearch (LANGSEARCH_API_KEY), then Google News RSS, then Bing.
+# google.com's own SERP refuses non-JS clients, so curl cannot use it directly.
+# --rank N filters to one ranked result in BOTH text and JSON output.
 # URL mode fetches the page and prints its entire readable front page as text.
 set -uo pipefail
 
@@ -304,15 +305,15 @@ if not results and bing:
     if results:
         engine = "bing"
 
+total = len(results)
+want = int(os.environ.get("RANK", "0"))
+if want:
+    results = [r for r in results if r["rank"] == want]
 if mode == "text":
-    print(f"engine: {engine or 'none'}   query: {query}")
+    print(f"engine: {engine or 'none'}   query: {query}" + (f"   rank: {want}" if want else ""))
     for r in results:
         print(f"[{r['rank']}] {r['title']}\n    {r['url']}\n    {r['snippet']}\n")
 else:
-    total = len(results)
-    want = int(os.environ.get("RANK", "0"))
-    if want:
-        results = [r for r in results if r["rank"] == want]
     print(json.dumps({"query": query, "engine": engine, "total": total,
                       "google_web_blocked": blocked, "results": results}, ensure_ascii=False))
 sys.exit(0 if results else 4)
