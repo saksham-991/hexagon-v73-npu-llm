@@ -1,0 +1,14 @@
+{
+  "id": "sakshamsaxena991/npu-heavy-gpu",
+  "title": "npu-heavy-gpu",
+  "code_file": "npu-heavy-gpu.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

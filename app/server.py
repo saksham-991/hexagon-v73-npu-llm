@@ -118,7 +118,7 @@ except Exception as _e:  # never take the UI down over memory
 
 
 def qwen_search(query, rank=0, num=10):
-    """Google-backed search through the qwensearch CLI, one rank at a time."""
+    """Search through the qwensearch CLI (LangSearch / News / Bing / CSE), one rank at a time."""
     exe = os.environ.get("QWENSEARCH_BIN", os.path.join(ENGINE_DIR, "bin", "qwensearch"))
     if not os.path.exists(exe):
         exe = "qwensearch"
