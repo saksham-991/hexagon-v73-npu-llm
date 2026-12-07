@@ -47,7 +47,11 @@ def main():
             bump('web_search', 2.0)
 
     conv = load(os.path.join(root, '*conv-new.json'))
-    if isinstance(conv, list) and conv:
+    # A dead llama-server makes eval_conversation write empty outputs with
+    # no_loop=False; those rows are a broken eval, not a model failure.
+    if isinstance(conv, list):
+        conv = [r for r in conv if str(r.get('out', '')).strip()]
+    if conv:
         def fail_rate(key):
             seen = [r for r in conv if key in r]
             return sum(0 if r[key] else 1 for r in seen) / max(1, len(seen))

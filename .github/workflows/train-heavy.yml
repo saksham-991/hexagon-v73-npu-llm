@@ -102,9 +102,17 @@ jobs:
           nohup llama.cpp/build/bin/llama-server -m out/heavy-Q4_0.gguf -ngl 0 -t 4 \
             -c 4096 -b 128 -ub 128 -np 1 --host 127.0.0.1 --port 8090 --jinja --no-webui \
             > out/eval-server.log 2>&1 &
+          healthy=0
           for i in $(seq 1 180); do
-            curl -fsS -m 1 http://127.0.0.1:8090/health >/dev/null 2>&1 && break; sleep 1
+            if curl -fsS -m 1 http://127.0.0.1:8090/health >/dev/null 2>&1; then healthy=1; break; fi
+            sleep 1
           done
+          if [ "$healthy" -ne 1 ]; then
+            echo "EVAL SERVER FAILED TO START - see eval-server.log"
+            tail -40 out/eval-server.log || true
+            pkill -f 'llama-server' || true
+            exit 1
+          fi
           python3 distill/bench_mini.py --base http://127.0.0.1:8090 --label NEW --json out/bench-new.json || true
           python3 distill/eval_search_agent.py --base http://127.0.0.1:8090 --json out/search-new.json || true
           python3 distill/eval_conversation.py --base http://127.0.0.1:8090 --json out/conv-new.json || true
@@ -129,12 +137,19 @@ jobs:
           retention-days: 30
 
       - name: Upload eval results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: heavy-eval
-          path: out/*-new.json
+          path: |
+            out/*-new.json
+            out/eval-server.log
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Stop eval server
+        if: always()
+        run: pkill -f 'llama-server' || true
 
       - name: Chain the next run (self-healing, also after a failure)
         if: ${{ inputs.chain != '0' }}
