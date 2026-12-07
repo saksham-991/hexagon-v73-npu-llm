@@ -60,7 +60,8 @@ export GGML_HEXAGON_POWER_MODE="${GGML_HEXAGON_POWER_MODE:-burst}"
 
 CTX="${AI_CTX:-4096}"
 KV="${AI_KV:-f16}"
-# Thinking off by default: these models ramble when the template enables it.
+# Thinking ON by default (6a7c821). Override with
+# AI_TEMPLATE_KWARGS='{"enable_thinking": false}' for terse answers.
 TKW="${AI_TEMPLATE_KWARGS:-{\"enable_thinking\": true}}"
 exec "$D/bin/llama-cli" -m "$model" --device HTP0 -ngl 99 \
   -t "${AI_THREADS:-6}" -tb "${AI_THREADS:-6}" -fa on -c "$CTX" -b 256 -ub 256 \
