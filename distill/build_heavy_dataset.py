@@ -707,37 +707,37 @@ def main():
         except Exception as e:
             print(f'FAILED {name}: {type(e).__name__}: {e}', flush=True)
     try:
-        ws = synth_qwensearch(qa_pairs, 3000)
+        ws = synth_qwensearch(qa_pairs, 1000)
         print(f'web_search: {len(ws)} rows', flush=True)
         batches += ws
     except Exception as e:
         print('FAILED web_search:', e, flush=True)
     try:
-        br = synth_brevity(qa_pairs, 2000)
+        br = synth_brevity(qa_pairs, 800)
         print(f'brevity: {len(br)} rows', flush=True)
         batches += br
     except Exception as e:
         print('FAILED brevity:', e, flush=True)
     try:
-        dc = synth_decision(qa_pairs, 2000)
+        dc = synth_decision(qa_pairs, 800)
         print(f'decision: {len(dc)} rows', flush=True)
         batches += dc
     except Exception as e:
         print('FAILED decision:', e, flush=True)
     try:
-        dp = synth_debug_protocol(qa_pairs, 1500)
+        dp = synth_debug_protocol(qa_pairs, 600)
         print(f'debug_protocol: {len(dp)} rows', flush=True)
         batches += dp
     except Exception as e:
         print('FAILED debug_protocol:', e, flush=True)
     try:
-        ct = synth_clean_turns(qa_pairs, 3000)
+        ct = synth_clean_turns(qa_pairs, 1500)
         print(f'clean_turn: {len(ct)} rows', flush=True)
         batches += ct
     except Exception as e:
         print('FAILED clean_turn:', e, flush=True)
     try:
-        mt = synth_multiturn(qa_pairs, 2500)
+        mt = synth_multiturn(qa_pairs, 1200)
         print(f'multiturn: {len(mt)} rows', flush=True)
         batches += mt
     except Exception as e:
@@ -749,7 +749,7 @@ def main():
     except Exception as e:
         print('FAILED help_first:', e, flush=True)
     try:
-        nd = synth_needle(qa_pairs, 2000)
+        nd = synth_needle(qa_pairs, 800)
         print(f'attention: {len(nd)} rows', flush=True)
         batches += nd
     except Exception as e:

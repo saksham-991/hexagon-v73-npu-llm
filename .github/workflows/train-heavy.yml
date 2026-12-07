@@ -78,6 +78,7 @@ jobs:
           [ -d out/resume/adapter ] && export RESUME_DIR=out/resume/adapter
           export TIME_BUDGET_S=$(( HOURS * 3600 ))
           export SEED="$GITHUB_RUN_ID"
+          export LR=5e-5
           python3 distill/train_heavy.py
 
       - name: Clone and build llama.cpp quantizer
