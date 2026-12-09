@@ -1,18 +1,20 @@
 """Live web search for the Pad 7 NPU chat UI — fast, fresh, accurate.
 
-Uses requests.Session for connection reuse, runs DuckDuckGo and Bing in
-parallel, applies recency filters for "latest" queries, and enforces a
-hard wall-clock deadline so the UI never waits more than SEARCH_DEADLINE_S.
+Stdlib only (urllib with a cookie-aware opener; no third-party packages).
+Runs DuckDuckGo and Bing in parallel, applies recency filters for
+"latest" queries, and enforces a hard wall-clock deadline so the UI
+never waits more than SEARCH_DEADLINE_S.
 """
 import html
 import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-
-import requests
+from http.cookiejar import CookieJar
 
 def _load_env_files():
     """Optional local key files, kept out of git. Real env vars win."""
@@ -50,23 +52,60 @@ DEADLINE_S     = int(os.environ.get("SEARCH_DEADLINE_S", "25"))
 UA = ("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/120 Mobile Safari/537.36")
 
-# One session for all requests – keeps TCP/TLS connections warm.
-_SESSION = requests.Session()
-_SESSION.headers.update({
+# One cookie-aware opener for all requests (e.g. Bing needs the homepage
+# cookies before its search endpoint returns real results).
+_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(CookieJar()))
+_DEFAULT_HEADERS = {
     "User-Agent": UA,
     "Accept": "text/html,application/json,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
-})
+}
 
-# ---- HTTP helper with hard timeouts ----
-def _get(url, timeout=(3, 8), headers=None):
-    """GET with connect ≤3s, read ≤timeout[1] (default 8s)."""
+
+class _Resp:
+    """Minimal response object: .text, .headers, .json() (requests-shaped)."""
+
+    def __init__(self, text, headers):
+        self.text = text
+        self.headers = headers
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def _http(method, url, headers=None, json_payload=None, timeout=(3, 8)):
+    """HTTP request via urllib. `timeout` keeps the old (connect, read)
+    tuple shape; urllib takes a single overall timeout, so the read bound
+    is used. Raises RuntimeError on HTTP/URL errors (callers already
+    handle RuntimeError / Exception around these)."""
+    hdrs = dict(_DEFAULT_HEADERS)
+    if headers:
+        hdrs.update(headers)
+    data = None
+    if json_payload is not None:
+        data = json.dumps(json_payload).encode()
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    t = timeout[1] if isinstance(timeout, (tuple, list)) else timeout
     try:
-        r = _SESSION.get(url, headers=headers, timeout=timeout, allow_redirects=True)
-        r.raise_for_status()
-        return r.text
-    except requests.RequestException as e:
-        raise RuntimeError(f"GET {url} failed: {e}") from e
+        with _OPENER.open(req, timeout=t) as r:
+            charset = r.headers.get_content_charset() or "utf-8"
+            body = r.read()
+            try:
+                text = body.decode(charset)
+            except (LookupError, UnicodeDecodeError):
+                text = body.decode("utf-8", "ignore")
+            return _Resp(text, r.headers)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {url} failed: HTTP {e.code} {e.reason}") from e
+    except (urllib.error.URLError, OSError) as e:
+        raise RuntimeError(f"{method} {url} failed: {e}") from e
+
+
+def _get(url, timeout=(3, 8), headers=None):
+    """GET with read bound timeout[1] (default 8s). Returns response text."""
+    return _http("GET", url, headers=headers, timeout=timeout).text
 
 # ---- HTML cleaning ----
 def clean(s):
@@ -143,8 +182,8 @@ def _bing(query, n, cb, recent=False):
     fresh = "&filters=ex1%3a%22ez4%22" if recent else ""
     url = "https://www.bing.com/search?q=" + urllib.parse.quote_plus(query) + "&count=10" + fresh
     try:
-        _SESSION.get("https://www.bing.com/", headers={"User-Agent": DESKTOP_UA}, timeout=(3, 8))
-        r = _SESSION.get(url, headers={"User-Agent": DESKTOP_UA}, timeout=(3, 8))
+        _http("GET", "https://www.bing.com/", headers={"User-Agent": DESKTOP_UA}, timeout=(3, 8))
+        r = _http("GET", url, headers={"User-Agent": DESKTOP_UA}, timeout=(3, 8))
         t = r.text
     except Exception:
         t = ""
@@ -324,7 +363,7 @@ def _gemini_google(query, n, cb):
                "tools": [{"google_search": {}}]}
     out = []
     try:
-        r = _SESSION.post(url, json=payload, timeout=(3, 25))
+        r = _http("POST", url, json_payload=payload, timeout=(3, 25))
         d = r.json()
         cand = (d.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in (cand.get("content", {}).get("parts") or []))
@@ -350,9 +389,9 @@ def _exa(query, n, cb):
                "contents": {"text": {"maxCharacters": 600}}}
     out = []
     try:
-        r = _SESSION.post("https://api.exa.ai/search",
-                          headers={"x-api-key": EXA_KEY, "Content-Type": "application/json"},
-                          json=payload, timeout=(3, 15))
+        r = _http("POST", "https://api.exa.ai/search",
+                  headers={"x-api-key": EXA_KEY},
+                  json_payload=payload, timeout=(3, 15))
         d = r.json()
         for i, it in enumerate(d.get("results", [])[:n]):
             out.append({"title": it.get("title") or it.get("url", ""),
@@ -390,11 +429,6 @@ SITE_HINTS = [
     (r"news|update|release|version|2026|2025",
      ["reuters.com", "bbc.com", "theverge.com", "arstechnica.com", "github.com"]),
 ]
-
-AUTHORITY = ("github.com", "wikipedia.org", "stackoverflow.com", "stackexchange.com",
-             "ncert.nic.in", "developer.android.com", "source.android.com",
-             "docs.python.org", "developer.mozilla.org", "arxiv.org",
-             "huggingface.co", "reuters.com", "bbc.com", "ncertbooks.org")
 
 def _terms(query):
     words = (w.strip(".") for w in re.findall(r"[a-z0-9+#.]+", query.lower()))
@@ -474,19 +508,6 @@ def _github_release(query, n, cb):
     return out
 
 
-# Most specific/authoritative first: a release question should reach github
-# before a news site, whichever domains the hint patterns matched.
-HINT_PRIORITY = ["github.com", "raw.githubusercontent.com", "gist.github.com",
-                 "en.wikipedia.org", "developer.android.com", "source.android.com",
-                 "docs.python.org", "developer.mozilla.org", "stackoverflow.com",
-                 "huggingface.co", "arxiv.org", "qualcomm.com",
-                 "reuters.com", "bbc.com", "theverge.com", "arstechnica.com"]
-
-
-def _hint_order(hints):
-    return sorted(hints, key=lambda h: HINT_PRIORITY.index(h)
-                  if h in HINT_PRIORITY else len(HINT_PRIORITY))
-
 def _hints(query):
     out = []
     for pattern, domains in SITE_HINTS:
@@ -526,8 +547,10 @@ def _derive_queries(query, hints):
 
 def _score(rec, terms, hints, index):
     """Rank by the search engine's own order (engine_rank), using term overlap
-    only as a relevance signal. No site hints, no authority whitelist: the
-    engine already ranked the web, we just keep its order."""
+    only as a relevance signal. The `hints` argument is accepted for call-site
+    compatibility but intentionally unused here: hint domains are applied at
+    filter time in search() (a hint-domain result bypasses the score
+    threshold), not in scoring."""
     text = (rec.get("title", "") + " " + rec.get("snippet", "") + " " + rec.get("url", "")).lower()
     rank = rec.get("engine_rank", index)
     base = max(0.0, 4.0 - rank * 0.4)          # the engine's own order
@@ -566,7 +589,10 @@ def _text(r):
 def _final_rank(results, terms):
     """Merge engines by their own order, then weight matched terms by inverse
     document frequency: a rare term ("termux") beats a generic one ("release").
-    This is what search engines do; there is no site allowlist here."""
+    Scoring itself has no site allowlist. (Separately, filter time in
+    search() lets results from query-matched hint domains — see SITE_HINTS —
+    pass below the score threshold; hints bias inclusion, they are not an
+    allowlist: non-hint results are kept whenever they score well enough.)"""
     order = sorted(range(len(results)), key=lambda i: (results[i].get("engine_rank", 999), i))
     for g, i in enumerate(order):
         results[i]["global_rank"] = g
@@ -629,7 +655,7 @@ def _fetch_page(url, max_chars=1500, terms=None):
     if domain(url).endswith("github.com") and "/releases" in url:
         return ""
     try:
-        r = _SESSION.get(url, timeout=(3, 10), allow_redirects=True)
+        r = _http("GET", url, timeout=(3, 10))
         ctype = r.headers.get("Content-Type", "")
         raw = r.text
         if "json" in ctype:

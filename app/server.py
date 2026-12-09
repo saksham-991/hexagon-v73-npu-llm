@@ -5,7 +5,11 @@ Generic Hexagon NPU LLM web app backend (v73+; tested on Xiaomi Pad 7) (stdlib o
 - Serves the Material You chat UI
 - Proxies streaming chat to llama-server (Hexagon NPU)
 - "search ..." -> DuckDuckGo lite results injected into context
-- At 85% context usage -> lossless bullet summary, history replaced, chat continues
+- At COMPACT_AT context usage (default CTX//2, env-tunable) -> the local model
+  summarizes older history into a handoff file and the chat continues with
+  it. Summaries are lossy by construction (numbers/paths are guard-checked,
+  but content is condensed); a truncated-history fallback is used if
+  summarization fails
 """
 import base64
 import json
@@ -126,7 +130,10 @@ def qwen_search(query, rank=0, num=10):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         d = json.loads((p.stdout or "").strip().splitlines()[-1])
-    except Exception:
+    except Exception as e:
+        # Never fail silently: a missing qwensearch binary otherwise looks
+        # exactly like "the web returned nothing".
+        print("[search] qwensearch failed (%s): %s" % (exe, e), file=sys.stderr, flush=True)
         return []
     out = []
     for r in d.get("results") or []:
@@ -140,13 +147,20 @@ def qwen_search(query, rank=0, num=10):
 def device_context():
     """Live facts about this tablet, so the model never guesses its own machine."""
     try:
-        def sh(cmd):
-            return subprocess.run(cmd, shell=True, capture_output=True, text=True,
-                                  timeout=5).stdout.strip()
+        def run(cmd, head=None, tail=None):
+            out = subprocess.run(cmd, capture_output=True, text=True,
+                                 timeout=5).stdout.strip()
+            ls = out.splitlines()
+            if head:
+                out = "\n".join(ls[:head])
+            elif tail:
+                out = "\n".join(ls[-tail:])
+            return out
         home = os.path.expanduser('~')
-        parts = [sh('uname -a'), sh('df -h /data | tail -1'),
-                 sh(f'ls -la {home} | head -25'),
-                 sh(f'ls -la {ENGINE_DIR}/models | head -25')]
+        parts = [run(['uname', '-a']),
+                 run(['df', '-h', '/data'], tail=1),
+                 run(['ls', '-la', home], head=25),
+                 run(['ls', '-la', os.path.join(ENGINE_DIR, 'models')], head=25)]
         return 'LIVE DEVICE FACTS (read from the tablet just now):\n' + '\n'.join(parts)
     except Exception:
         return ''
@@ -348,12 +362,22 @@ def _models():
 
 
 def _select_model(name):
+    # Absolute paths are only accepted inside the two known model
+    # directories: the unauthenticated localhost API must not be usable to
+    # point the engine at an arbitrary .gguf anywhere on disk.
     if os.path.isabs(name):
-        p = name
+        p = os.path.realpath(name)
+        allowed = [os.path.realpath(MODELS_DIR), os.path.realpath(DROP_MODELS_DIR)]
+        if not any(p == d or p.startswith(d + os.sep) for d in allowed):
+            return {"ok": False, "error": "model path outside model directories"}
     else:
         if not name.endswith(".gguf"):
             name += ".gguf"
         p = os.path.join(MODELS_DIR, name)
+        if not os.path.isfile(p):
+            alt = os.path.join(DROP_MODELS_DIR, name)
+            if os.path.isfile(alt):
+                p = alt
     if not os.path.isfile(p) or not p.lower().endswith(".gguf"):
         return {"ok": False, "error": "model not found"}
     with open(os.path.join(MODELS_DIR, "selected"), "w") as f:
@@ -474,15 +498,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"results": [], "error": str(e)}))
         clean = urllib.parse.urlparse(self.path).path
         path = "index.html" if clean in ("", "/") else clean.lstrip("/")
-        fp = os.path.normpath(os.path.join(STATIC, path))
-        if not fp.startswith(STATIC) or not os.path.isfile(fp):
+        static_root = os.path.realpath(STATIC)
+        fp = os.path.realpath(os.path.join(static_root, path))
+        if not (fp == static_root or fp.startswith(static_root + os.sep)) \
+                or not os.path.isfile(fp):
             return self._send(404, "not found", "text/plain")
         ctype = "text/html" if fp.endswith(".html") else "text/css" if fp.endswith(".css") else "application/javascript" if fp.endswith(".js") else "application/octet-stream"
         with open(fp, "rb") as f:
             return self._send(200, f.read(), ctype)
 
     def do_POST(self):
-        ln = int(self.headers.get("Content-Length", "0"))
+        try:
+            ln = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            return self._send(400, json.dumps({"error": "bad Content-Length"}))
+        if ln < 0 or ln > 64 * 1024 * 1024:
+            return self._send(400, json.dumps({"error": "Content-Length out of range"}))
         try:
             body = json.loads(self.rfile.read(ln) or b"{}")
         except Exception:
@@ -928,7 +959,14 @@ class Handler(BaseHTTPRequestHandler):
 
         self._generating = True
         try:
-            _stream(payload, guard=False)
+            # Guard ON: a leading tool-call marker is buffered/suppressed
+            # instead of being shown to the user as raw tool syntax.
+            # (This was previously hardcoded guard=False while the guard
+            # machinery sat dead; tool_mode is now also reported.)
+            tool_mode, _tool_buf = _stream(payload, guard=True)
+            if tool_mode:
+                print("[chat] suppressed leading tool-call marker from model output",
+                      file=sys.stderr, flush=True)
         finally:
             self._generating = False
         self._sse({"type": "done"})

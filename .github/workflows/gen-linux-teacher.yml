@@ -17,7 +17,7 @@ jobs:
       matrix:
         i: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build llama.cpp b12905 CPU
         run: |
           git clone --depth 1 --branch b12905 https://github.com/ggml-org/llama.cpp
@@ -36,7 +36,7 @@ jobs:
             -n 900 -c 2048 -t 4 --no-warmup -st --no-jinja \
             --no-display-prompt > raw.txt 2>/dev/null || true
           python3 distill/vt_moe/extract_answer.py ${{ matrix.i }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: teacher-${{ matrix.i }}
           path: answer.json
@@ -46,8 +46,8 @@ jobs:
     needs: generate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           path: answers
           pattern: teacher-*
@@ -55,7 +55,7 @@ jobs:
       - name: Combine answers
         run: |
           python3 distill/vt_moe/combine_answers.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-distill
           path: out/linux-distill.jsonl

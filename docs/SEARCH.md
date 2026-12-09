@@ -86,7 +86,7 @@ Set them before starting the UI.
 4. Pages are read in parallel, boilerplate is stripped, and only sentences
    matching the query are kept.
 
-There is no site allowlist or hardcoded domain priority.
+Scoring has no site allowlist. At filter time, results from query-topic hint domains (`SITE_HINTS` in `app/search.py`) bypass the score threshold — hints bias inclusion, they are not an allowlist.
 
 ## Troubleshooting
 

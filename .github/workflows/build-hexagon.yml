@@ -8,8 +8,11 @@ permissions:
 
 env:
   LLAMACPP_REPO: ggml-org/llama.cpp
-  # 2026-12-06 master: newer phimoe loader (Phi-tiny-MoE) + all v73 HMX fixes.
-  LLAMACPP_SHA: 845648f8a0a74c018feeb2209df046b16cb7522a
+  # Single source of truth for the llama.cpp checkout below. (This env var
+  # previously named a DIFFERENT commit — 845648f… — than the ref actually
+  # checked out, b54752d…, so the pin was cosmetic.) 2026-12-06 master:
+  # newer phimoe loader (Phi-tiny-MoE) + all v73 HMX fixes.
+  LLAMACPP_SHA: b54752df40e4d8e53d34ef5a598336b4e4871d39
 
 jobs:
   build:
@@ -19,14 +22,14 @@ jobs:
 
     steps:
       - name: Checkout llama.cpp (pinned)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ggml-org/llama.cpp
-          ref: b54752df40e4d8e53d34ef5a598336b4e4871d39
+          ref: ${{ env.LLAMACPP_SHA }}
           submodules: recursive
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
       - name: Cross-compile with Snapdragon toolchain
         run: |
@@ -74,14 +77,14 @@ jobs:
             lib/
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: llama-cpp-hexagon-v73-android
           path: llama-cpp-hexagon-v73-android.tar.gz
           retention-days: 30
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           tag_name: npu-b${{ github.run_number }}
           name: Xiaomi Pad 7 NPU runtime (HTP v73)

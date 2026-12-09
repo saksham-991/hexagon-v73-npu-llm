@@ -1,0 +1,19 @@
+name: test
+on:
+  push:
+    branches: [LATEST]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: App unit tests (stdlib only)
+        run: python3 -m unittest discover -s tests -v
+      - name: Syntax checks
+        run: |
+          python3 -m py_compile app/server.py app/search.py app/lessons.py
+          bash -n scripts/install.sh scripts/install-noroot.sh scripts/start-ui.sh scripts/start-npu.sh

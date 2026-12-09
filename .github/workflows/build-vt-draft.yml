@@ -17,13 +17,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.11"
       - name: Install CPU deps
         run: |
-          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
           pip install transformers==4.51.3 accelerate sentencepiece safetensors
       - name: Truncate VibeThinker to draft
         run: python3 distill/vt_moe/build_vt_draft.py --layers ${{ github.event.inputs.layers || '8' }}
@@ -38,7 +38,7 @@ jobs:
           python3 llama.cpp/convert_hf_to_gguf.py out/vt-draft --outtype f16 --outfile out/vt-draft-f16.gguf
           llama.cpp/build/bin/llama-quantize out/vt-draft-f16.gguf out/vt-draft-Q4_0.gguf Q4_0
           ls -lh out/vt-draft-Q4_0.gguf
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: vt-draft-Q4_0
           path: out/vt-draft-Q4_0.gguf

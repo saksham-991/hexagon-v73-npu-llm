@@ -88,13 +88,18 @@ web results (GitHub, physics, NCERT). The UI receives live `search_status` SSE e
 and renders numbered source links with domains. Results are injected as a dated system
 message and cited as [n].
 
-## Context compaction at 85%
+## Context compaction
 
-Trigger: tokenized conversation > 0.85 × 4096. The same NPU model is called with a
-compaction system prompt (lossless bullets: paths, commands, versions, errors, symptoms,
-root causes, fixes, decisions, open questions, latest state). The chat history is replaced
-by `[summary] + last user message`; the UI exposes the summary. This keeps effective
-context unbounded at constant KV size.
+Trigger: estimated tokens > `COMPACT_AT` (env; default `CTX // 2`, i.e.
+8192 at the default 16K context — this section previously said 85% of
+4096, from an older 4K configuration). The same NPU model summarizes older
+history into a handoff file (paths, commands, versions, errors, symptoms,
+root causes, fixes, decisions, open questions, latest state); the chat
+continues from the summary plus recent turns, and the UI exposes it. This
+is lossy condensation, not lossless compression: a verbatim guard
+re-appends numbers/paths the summarizer dropped, and if summarization
+fails a truncated-history fallback is used instead. KV size stays bounded;
+information does not survive indefinitely.
 
 ## Running without root (verified)
 

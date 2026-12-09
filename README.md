@@ -27,6 +27,15 @@ delta). Decode is bandwidth-bound: 1.8 GB of Q8_0 weights x 26 t/s is about
 47 GB/s of the device's 60 GB/s LPDDR5X ceiling. Q4_0 weights roughly halve
 the bytes per token and are faster, at a quality cost.
 
+Provenance: these are the author's measurements on the Pad 7 above, with
+per-configuration notes in `docs/DEVICE_NOTES.md`. They are not reproduced
+by any benchmark script or log committed in this repo, and they vary
+materially with model/quantisation and flags — e.g. the shipped
+`start-npu.sh` runs `-b 256 -ub 256`, while the 620 t/s prefill figure was
+measured at `-b 1024` with 4 threads. Treat the table as "what this
+hardware did with these settings", not as expected performance on yours;
+re-measure with `llama-bench` from the same runtime.
+
 ## Requirements
 
 - Snapdragon device with Hexagon v73+ (no root needed)
@@ -94,7 +103,7 @@ curl -X POST http://127.0.0.1:8080/api/models/select \
 
 The companion repository **claude-grun-npu** runs the official Claude Code CLI
 natively on Termux (glibc-runner, no proot or chroot) against this same NPU
-runtime, with a local Anthropic-to-OpenAI shim, lossless state handoff and
+runtime, with a local Anthropic-to-OpenAI shim, state handoff and
 copy-paste install steps:
 
 https://github.com/saksham-991/claude-grun-npu
@@ -170,16 +179,23 @@ GOOGLE_CSE_API_KEY=... GOOGLE_CSE_ID=...
 
 Results are merged by each engine's own order, then scored with a term weight
 based on inverse document frequency in the result set. A rare term such as
-"termux" outweighs a generic one such as "release". There is no site allowlist
-or hardcoded domain priority; pages are kept or dropped by relevance only.
+"termux" outweighs a generic one such as "release". Scoring itself has no
+site allowlist. One deliberate exception at filter time: results from
+query-topic hint domains (`SITE_HINTS` in `app/search.py` — e.g. github.com
+for code queries, ncert.nic.in for CBSE queries) are kept even if they score
+below the relevance threshold. Hints bias inclusion; they are not an
+allowlist, and non-hint results pass on score alone.
 
 ### Research loop
 
 The model issues its own queries (there is no fixed number of searches). For
-each one the server collects, ranks and validates results, reads the
-top-ranked pages in parallel, keeps only the sentences that match the query,
-and adds them to a token-capped evidence ledger. It stops when the model can
-answer, or after three rounds that add no new evidence. Compaction is
+each one the server runs the `qwensearch` CLI (rank-by-rank), collects the
+returned snippets, and adds them to a token-capped evidence ledger. Note
+the research loop works from search snippets only — it does not fetch the
+result pages. (The one-shot `search ...` command path through
+`app/search.py` is the one that reads top pages in parallel and keeps only
+query-matching sentences.) The loop stops when the model answers without a
+tool call, or after three rounds that add no new evidence. Compaction is
 token-based with a fixed reserve, so it cannot overflow the context it is
 rescuing.
 
@@ -213,13 +229,40 @@ prints a `Searched: ...` line for each query.
 
 ## Reproducibility
 
-Both installers fetch:
+Both installers fetch exactly these artifacts and verify their pinned
+SHA-256 before use (runtime `d76369b6…`, default model `9c1b87a4…`,
+1,846,237,984 bytes):
 
 ```
 https://github.com/ggml-org/llama.cpp/releases/download/b12905/llama-b12905-bin-android-arm64-snapdragon.tar.gz
+https://huggingface.co/mohommed/LFM3-1.7B-Frontier-SmartAgent-GGUF/resolve/main/lfm3-1.7b-frontier-q8_0.gguf
 ```
 
-Override with `LLAMA_BUILD=b12905 bash scripts/install-noroot.sh`. Model
-override: `MODEL_URL=... MODEL_NAME=... bash scripts/install-noroot.sh`.
+Override with `LLAMA_BUILD=b12905 bash scripts/install-noroot.sh`; a
+non-`b12905` build or a custom `MODEL_URL`/`MODEL_NAME` skips the
+corresponding checksum with a warning, unless you also set
+`RUNTIME_SHA256=`/`MODEL_SHA256=` to your artifact's hash. The training
+and conversion workflows pin `torch==2.7.1` and `transformers==4.51.3`
+but leave smaller libraries (peft, datasets, …) floating; the Kaggle /
+Colab / Modal training paths are not pinned at all (see `distill/`).
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v   # app unit tests, stdlib only
+```
+
+## APK signing
+
+`.github/workflows/main.yml` signs with a stable keystore taken from repo
+secrets (`KEYSTORE_B64` + `KS_PASS`), or with an ephemeral per-run key if
+those secrets are unset. The keystore is never uploaded as an artifact or
+release asset. History note: an earlier scheme generated the key once,
+hardcoded its password (`npuchat123`) in this repo, and published the
+private keystore as a downloadable release asset. That key is public and
+must be treated as compromised: rotate it (generate a new keystore, set
+the two secrets, and expect existing installs to need a one-time
+uninstall/reinstall because Android rejects updates signed by a different
+key), and delete the old `signing` release if it still exists.
 
 MIT licensed.

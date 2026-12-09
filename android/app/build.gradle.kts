@@ -15,21 +15,44 @@ android {
         versionName = "1.0"
     }
 
+    // Signing is configured ONLY from the environment:
+    //   KS_PASS        password for the store below (required when a
+    //                  keystore file is present; there is NO default or
+    //                  hardcoded fallback password in this repo)
+    //   KS_ALIAS       key alias (default "npu")
+    //   keystore.jks   your stable signing key, next to this file
+    //                  (git-ignored; never commit it, never upload it as a
+    //                  release asset — see .github/workflows/main.yml).
+    // Without both KS_PASS and keystore.jks the build falls back to the
+    // standard Android debug signing, which is installable for testing
+    // but will not update an existing release-signed install.
     signingConfigs {
         create("stable") {
-            storeFile = file("keystore.jks")
-            storePassword = System.getenv("KS_PASS") ?: "npuchat123"
-            keyAlias = "npu"
-            keyPassword = System.getenv("KS_PASS") ?: "npuchat123"
+            val ksFile = file("keystore.jks")
+            val ksPass = System.getenv("KS_PASS")
+            if (ksFile.exists() && !ksPass.isNullOrEmpty()) {
+                storeFile = ksFile
+                storePassword = ksPass
+                keyAlias = System.getenv("KS_ALIAS") ?: "npu"
+                keyPassword = ksPass
+            }
         }
     }
     buildTypes {
+        // Only attach the stable config when one was actually configured
+        // above; otherwise debug keeps AGP's default debug signing and
+        // release builds unsigned (fail loudly at release time, not here).
+        val stableConfigured = signingConfigs.getByName("stable").storeFile != null
         debug {
-            signingConfig = signingConfigs.getByName("stable")
+            if (stableConfigured) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("stable")
+            if (stableConfigured) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
     compileOptions {
