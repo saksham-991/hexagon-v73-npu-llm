@@ -25,16 +25,20 @@ def train(hours: float = 6.0):
     import os
     import subprocess
 
-    def sh(cmd):
-        print("+", cmd, flush=True)
-        subprocess.run(cmd, shell=True, check=True, executable="/bin/bash")
+    def run_cmd(argv, check=True, cwd=None, quiet=False):
+        print("+", " ".join(argv), flush=True)
+        subprocess.run(argv, check=check, cwd=cwd,
+                       stdout=subprocess.DEVNULL if quiet else None)
 
     os.chdir("/tmp")
-    sh("rm -rf repo tldr llama.cpp work && mkdir -p work/heavy")
-    sh("git clone --depth 1 -b LATEST https://github.com/saksham-991/hexagon-v73-npu-llm.git repo")
-    sh("git clone --depth 1 https://github.com/tldr-pages/tldr tldr || true")
-    sh("python3 repo/distill/build_heavy_dataset.py --out work/heavy/train.jsonl "
-       "--tldr-dir tldr --cap 30000")
+    run_cmd(["rm", "-rf", "repo", "tldr", "llama.cpp", "work"])
+    run_cmd(["mkdir", "-p", "work/heavy"])
+    run_cmd(["git", "clone", "--depth", "1", "-b", "LATEST",
+             "https://github.com/saksham-991/hexagon-v73-npu-llm.git", "repo"])
+    run_cmd(["git", "clone", "--depth", "1", "https://github.com/tldr-pages/tldr", "tldr"],
+            check=False)
+    run_cmd(["python3", "repo/distill/build_heavy_dataset.py", "--out", "work/heavy/train.jsonl",
+             "--tldr-dir", "tldr", "--cap", "30000"])
 
     env = dict(os.environ,
                BASE_MODEL="Qwen/Qwen3-0.6B-Base",
@@ -44,17 +48,22 @@ def train(hours: float = 6.0):
     print("+ train", {k: env[k] for k in ("MAXLEN", "BATCH", "GRAD_ACC", "TIME_BUDGET_S")}, flush=True)
     subprocess.run(["python3", "repo/distill/train_heavy.py"], env=env, check=True)
 
-    sh("git clone --depth 1 --branch b12905 https://github.com/ggml-org/llama.cpp")
-    sh("pip install -q -r llama.cpp/requirements.txt")
-    sh("cmake -S llama.cpp -B llama.cpp/build -DGGML_NATIVE=ON -DLLAMA_CURL=OFF >/dev/null")
-    sh('cmake --build llama.cpp/build -j"$(nproc)" --target llama-quantize >/dev/null')
-    sh("python3 llama.cpp/convert_hf_to_gguf.py work/heavy/merged --outtype f16 "
-       "--outfile work/heavy-f16.gguf")
-    sh("llama.cpp/build/bin/llama-quantize work/heavy-f16.gguf work/heavy-Q4_0.gguf Q4_0")
-    sh("rm -f work/heavy-f16.gguf")
+    run_cmd(["git", "clone", "--depth", "1", "--branch", "b12905",
+             "https://github.com/ggml-org/llama.cpp"])
+    run_cmd(["pip", "install", "-q", "-r", "llama.cpp/requirements.txt"])
+    run_cmd(["cmake", "-S", "llama.cpp", "-B", "llama.cpp/build",
+             "-DGGML_NATIVE=ON", "-DLLAMA_CURL=OFF"], quiet=True)
+    run_cmd(["cmake", "--build", "llama.cpp/build", f"-j{len(os.sched_getaffinity(0))}", "--target", "llama-quantize"],
+            quiet=True)
+    run_cmd(["python3", "llama.cpp/convert_hf_to_gguf.py", "work/heavy/merged",
+             "--outtype", "f16", "--outfile", "work/heavy-f16.gguf"])
+    run_cmd(["llama.cpp/build/bin/llama-quantize", "work/heavy-f16.gguf",
+             "work/heavy-Q4_0.gguf", "Q4_0"])
+    run_cmd(["rm", "-f", "work/heavy-f16.gguf"])
 
-    sh("cp work/heavy-Q4_0.gguf /out/ && cp -r work/heavy/adapter /out/adapter "
-       "&& cp work/heavy/stats.json /out/")
+    run_cmd(["cp", "work/heavy-Q4_0.gguf", "/out/"])
+    run_cmd(["cp", "-r", "work/heavy/adapter", "/out/adapter"])
+    run_cmd(["cp", "work/heavy/stats.json", "/out/"])
     vol.commit()
     print("UPLOADED heavy-Q4_0.gguf + adapter + stats.json to volume npu-out", flush=True)
 
