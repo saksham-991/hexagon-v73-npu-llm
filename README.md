@@ -135,7 +135,7 @@ scripts/install.sh        root installer (boot hook, /data/local/tmp)
 scripts/start-ui.sh       UI listener on :8080
 scripts/start-npu.sh      llama-server on HTP0 :8090
 scripts/ask.sh            one-shot llama-cli with the same NPU flags
-android/                  Android wrapper and sysmon app sources
+android/                  Android wrapper apps (main UI, desktop-keeper)
 distill/                  datasets, generators, training and GGUF export
 .github/workflows/        APK and CPU LoRA builds
 ```
