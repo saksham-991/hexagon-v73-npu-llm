@@ -99,14 +99,78 @@ curl -X POST http://127.0.0.1:8080/api/models/select \
   -d '{"name":"lfm3-1.7b-frontier-q8_0.gguf"}'
 ```
 
-## Claude Code CLI on the NPU
+## OpenCode (V2) on the NPU — LFM3 1.7B, fastest flags
 
-The companion repository **claude-grun-npu** runs the official Claude Code CLI
-natively on Termux (glibc-runner, no proot or chroot) against this same NPU
-runtime, with a local Anthropic-to-OpenAI shim, state handoff and
-copy-paste install steps:
+OpenCode talks to a small resident proxy (`scripts/npu-opencode-proxy.py`,
+installed into `~/npu-runtime/scripts/`) that keeps **one** llama-server
+warm on HTP0/HMX, streams reasoning live, and unloads after 300 s idle.
+No resident model stays loaded between proxy restarts; the proxy itself
+is tiny and is started once per boot/Termux session.
 
-https://github.com/saksham-991/claude-grun-npu
+Copy-paste (from a fresh Termux; engine runtime install is in
+[Install](#install-non-root) above — `scripts/setup-opencode-npu.sh`
+reuses it if present and only downloads what's missing):
+
+```bash
+pkg install -y git curl python   # taskset (util-linux) is added by the setup script
+
+# OpenCode for Termux (bd-loser/opencode-bionic, stable channel) — skip if installed
+command -v opencode >/dev/null || \
+  curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | bash
+
+cd "$HOME/npu-llm"                    # this repo's checkout (git checkout -B LATEST origin/LATEST)
+# engine runtime if missing (pinned llama.cpp b12905 + exact LFM3 Q4_0 model):
+#   bash scripts/check-device.sh && bash scripts/install-noroot.sh
+bash scripts/setup-opencode-npu.sh    # proxy + provider config + plugin + start + smoke test
+
+opencode                              # default model: npu/lfm3-1.7b-q4_0 (/models to switch)
+bash scripts/setup-opencode-npu.sh --check   # read-only audit: 13 checks
+
+# after a reboot / Termux kill, restart the proxy once:
+sh ~/npu-runtime/scripts/start-opencode-npu.sh
+curl http://127.0.0.1:8090/health     # {"status":"ok",...,"resident":true,"cpu_pin":"0"}
+```
+
+Full design, tunables and troubleshooting: [docs/OPENCODE-NPU.md](docs/OPENCODE-NPU.md).
+
+### Good OC flags (the measured-fast configuration, all set by the script)
+
+OpenCode provider `npu` in `~/.config/opencode/opencode.json`:
+
+| Flag | Value | Why |
+|---|---|---|
+| `settings.baseURL` | `http://127.0.0.1:8090/v1` | the proxy above |
+| `settings.headerTimeout` | `1800000` | first-step prefill (system+tools ≈5–8k tokens) can blank for tens of seconds; default 5 min is too tight for huge tool results |
+| `settings.chunkTimeout` | `false` | no chunk-gap timeout while prefill/compaction runs |
+| `compatibility.reasoningField` | `reasoning_content` | streamed `<think>` reasoning lands in OpenCode's thinking section (and is restored into history) |
+| `limit` | `context 32768, output 32768` | matches proxy `NPU_CTX` |
+| `capabilities` | `tools: true, input/output: text` | native tool calls pass through the proxy untouched |
+| `cli.json session.thinking` | `"show"` | reasoning visible in the TUI (Ctrl+P → Open settings toggles it too) |
+
+Proxy/upstream fast flags (in `scripts/npu-opencode-proxy.py`):
+
+| Flag | Effect (measured on Xiaomi Pad 7) |
+|---|---|
+| Resident upstream, idle-unload 300 s + prewarm at start | Repeat/step requests reuse the slot KV prefix cache: a 5,353-token prompt reprocesses **4 tokens** (26.1 s → 1.5 s); live OpenCode steps went from 33–168 s/step to **0.5–0.8 s to first token** typical |
+| True streaming (`stream:true` upstream, reasoning forwarded live) | First reasoning chunk at **0.4 s** vs nothing until the complete reply under the old buffered design; usage forwarded so OpenCode token counts work |
+| `taskset -c 0` + `-t 1` (whole llama-server on one A520 core) | Free: 231 vs 229 t/s prefill vs unpinned `-t 4`; the spinner/control threads never touch prime/perf cores |
+| `GGML_HEXAGON_OPPOLL=1` | Long-context decode 16.3 → **33.6 t/s**; idle cost pinned on CPU0 measured **0.00 s CPU over 5 s** |
+| `--device HTP0 -ngl 99 -fa on -b 512 -ub 512 -np 1 --jinja --reasoning-format deepseek` | `-b/-ub 1024` measured no gain (228 vs 230 t/s); `GGML_HEXAGON_MM_SELECT` stays **unset** (HMX on), `FA_SELECT=1`, `OPQUEUE=32`, `POWER_MODE=burst` (see NPU flags below) |
+| Rejected after measuring | q8_0 KV halves prefill (230 → 99 t/s); `--cache-reuse` no effect on divergent prefixes (23.5 s both ways) |
+
+Expectation-setting: the **first** step after a cold start still pays the
+full OpenCode prompt prefill (~20 s blank — no tokens exist during
+prefill). Every step after reuses the cached prefix.
+
+### Sources (OpenCode on Termux)
+
+- OpenCode Termux install (apt repo + signing key): https://github.com/bd-loser/opencode-bionic — `repo-setup.sh` above, verified `opencode v2.5.1`, `stable` channel
+- OpenCode providers (custom OpenAI-compatible provider shape used here): https://opencode.ai/docs/providers/
+- OpenCode models (`compatibility.reasoningField`, limits, capabilities): https://opencode.ai/docs/models/
+- OpenCode CLI/TUI settings (`session.thinking` in `~/.config/opencode/cli.json`): https://opencode.ai/docs/cli/config/
+- Model catalog OpenCode ships from: https://models.dev
+- llama.cpp Snapdragon runtime (b12905 tarball the installer SHA-pins): https://github.com/ggml-org/llama.cpp/releases/tag/b12905
+- Exact model file: https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF (`LFM3-1.7B-QAD-Q4_0.gguf`, 1,049,615,680 bytes)
 
 ## NPU flags
 
@@ -122,6 +186,11 @@ GGML_HEXAGON_POWER_MODE=burst
 
 OPPOLL=1 gains about 3 t/s decode but pegs one CPU core at 100 percent.
 Leave it at 0 unless you explicitly want that trade.
+
+Exception: the OpenCode proxy (above) runs `OPPOLL=1` with the whole
+llama-server pinned to CPU0 via `taskset -c 0` — measured long-context
+decode roughly doubles (16 → 34 t/s) and idle CPU stays at 0.00 s over
+5 s, because the polling only spins during inference on that one A520.
 
 ## Layout
 
@@ -211,8 +280,10 @@ rescuing.
 | `SEARCH_CONTEXT_CHARS` | `9000` | total excerpt budget |
 | `SEARCH_DEADLINE_S` | `25` | wall-clock limit per search |
 
-The Claude Code CLI reuses this stack through the shim's `WebSearch` tool and
-prints a `Searched: ...` line for each query.
+OpenCode reuses this stack two ways: the `qwensearch` plugin tool
+(`~/.config/opencode/plugins/qwensearch`, installed by
+`scripts/setup-opencode-npu.sh`) for native tool calls, and the proxy's
+in-stream search-marker loop as a fallback (see the OpenCode section above).
 
 ## Troubleshooting
 
