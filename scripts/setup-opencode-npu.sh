@@ -99,8 +99,11 @@ PY
   local h=""
   h=$(curl -s -m 3 "http://127.0.0.1:$PROXY_PORT/health" 2>/dev/null || true)
   case "$h" in
-    *'"resident": true'*'"cpu_pin": "0"'*|*'"cpu_pin": "0"'*'"resident": true'*)
-      ok "proxy health (resident, cpu_pin 0): $h" ;;
+    *'"status": "ok"'*'"cpu_pin": "0"'*|*'"cpu_pin": "0"'*'"status": "ok"'*)
+      case "$h" in
+        *'"resident": true'*) ok "proxy health (resident warm, cpu_pin 0)" ;;
+        *) ok "proxy health (resident cold — spawns on first prompt, cpu_pin 0)" ;;
+      esac ;;
     *) bad "proxy health unexpected: ${h:-<connection refused — proxy not running>}" ;;
   esac
   curl -s -m 3 "http://127.0.0.1:$PROXY_PORT/v1/models" 2>/dev/null | grep -q '"lfm3-1.7b-q4_0"' \
@@ -298,26 +301,31 @@ JSON
 
   log "8/8 start proxy + verify"
   sh "$NPU_DIR/scripts/start-opencode-npu.sh"
+  # NOTE: a running proxy whose upstream idle-unloaded reports
+  # resident:false and only respawns on a chat request (or at startup
+  # prewarm) — so gate on proxy health here, let the smoke request below
+  # trigger the spawn, and only then assert resident:true.
   local i h=""
   for i in $(seq 1 60); do
     h=$(curl -s -m 2 "http://127.0.0.1:$PROXY_PORT/health" 2>/dev/null || true)
-    case "$h" in *'"resident": true'*) break ;; esac
+    case "$h" in *'"status": "ok"'*) break ;; esac
     sleep 1
   done
   case "$h" in
-    *'"resident": true'*) log "proxy healthy + upstream resident: $h" ;;
+    *'"status": "ok"'*) log "proxy healthy: $h" ;;
     *) echo "ERROR: proxy did not become healthy: ${h:-<no response>}; see $NPU_DIR/proxy.log" >&2; exit 1 ;;
   esac
   curl -s -m 3 "http://127.0.0.1:$PROXY_PORT/v1/models" | grep -q '"lfm3-1.7b-q4_0"' \
     || { echo "ERROR: /v1/models missing lfm3-1.7b-q4_0" >&2; exit 1; }
   if [ "$SMOKE" = "1" ]; then
-    log "smoke test: tiny completion through the proxy"
-    python3 - <<'PY'
-import json, time, urllib.request
+    log "smoke test: tiny completion through the proxy (spawns upstream if cold)"
+    PROXY_PORT="$PROXY_PORT" python3 - <<'PY'
+import json, os, time, urllib.request
+port = os.environ.get("PROXY_PORT", "8090")
 payload = {"model": "lfm3-1.7b-q4_0",
            "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
            "max_tokens": 256, "stream": False}
-req = urllib.request.Request("http://127.0.0.1:8090/v1/chat/completions",
+req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
                              data=json.dumps(payload).encode(),
                              headers={"Content-Type": "application/json",
                                       "Authorization": "Bearer npu-local"})
@@ -329,6 +337,17 @@ assert msg.get("content") or msg.get("reasoning_content"), f"empty completion: {
 print(f"  smoke OK in {time.time()-t0:.1f}s: content={msg.get('content')!r} "
       f"reasoning_chars={len(msg.get('reasoning_content') or '')}")
 PY
+    for i in $(seq 1 15); do
+      h=$(curl -s -m 2 "http://127.0.0.1:$PROXY_PORT/health" 2>/dev/null || true)
+      case "$h" in *'"resident": true'*) break ;; esac
+      sleep 1
+    done
+    case "$h" in
+      *'"resident": true'*) log "upstream resident after smoke: $h" ;;
+      *) echo "ERROR: upstream not resident after smoke: $h; see $NPU_DIR/proxy.log" >&2; exit 1 ;;
+    esac
+  else
+    log "smoke skipped: upstream spawns on first prompt if currently cold"
   fi
   cat <<EOF
 
