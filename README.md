@@ -99,7 +99,7 @@ curl -X POST http://127.0.0.1:8080/api/models/select \
   -d '{"name":"lfm3-1.7b-frontier-q8_0.gguf"}'
 ```
 
-## OpenCode (V2) on the NPU — LFM3 1.7B, fastest flags
+## OpenCode on the NPU — LFM3 1.7B
 
 OpenCode talks to a small resident proxy (`scripts/npu-opencode-proxy.py`,
 installed into `~/npu-runtime/scripts/`) that keeps **one** llama-server
